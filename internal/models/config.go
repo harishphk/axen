@@ -115,10 +115,15 @@ var DefaultTargetsUnix = map[string]string{
 }
 
 func GetDefaultTargets() map[string]string {
+	src := DefaultTargetsUnix
 	if goos == "windows" {
-		return DefaultTargetsWindows
+		src = DefaultTargetsWindows
 	}
-	return DefaultTargetsUnix
+	cloned := make(map[string]string, len(src))
+	for k, v := range src {
+		cloned[k] = v
+	}
+	return cloned
 }
 
 type Config struct {

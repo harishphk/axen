@@ -1,11 +1,11 @@
 package ui
 
 import (
-	"github.com/harishphk/axen/internal/core"
-	"github.com/harishphk/axen/internal/models"
 	"fmt"
 	"sort"
-	"strings"
+
+	"github.com/harishphk/axen/internal/core"
+	"github.com/harishphk/axen/internal/models"
 
 	"github.com/pterm/pterm"
 )
@@ -241,25 +241,8 @@ func PromptSourceRemoval(p Prompter, namespaceName string) (bool, error) {
 func PromptUntrackedConflicts(p Prompter, conflicts []core.UntrackedConflict) (map[string]bool, error) {
 	pterm.Println()
 	pterm.Warning.Println("⚠ Conflict Detected: Some skills already exist in your target(s):")
-	groups := make(map[string][]string)
 	for _, c := range conflicts {
-		groups[c.Target] = append(groups[c.Target], c.SkillName)
-	}
-
-	var targets []string
-	for t := range groups {
-		targets = append(targets, t)
-	}
-	sort.Strings(targets)
-
-	for _, t := range targets {
-		skills := groups[t]
-		sort.Strings(skills)
-		var skillLabels []string
-		for _, s := range skills {
-			skillLabels = append(skillLabels, pterm.Bold.Sprint(s))
-		}
-		pterm.Printf("  • %s: %s\n", pterm.Cyan(t), strings.Join(skillLabels, ", "))
+		pterm.Printf("  • %s: %s → %s\n", pterm.Cyan(c.Target), pterm.Bold.Sprint(c.SkillName), pterm.Gray(c.Path))
 	}
 	pterm.Println()
 

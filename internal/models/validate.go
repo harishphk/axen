@@ -9,19 +9,44 @@ import (
 // skillNameRegex matches lowercase alphanumeric names with hyphens and underscores.
 var skillNameRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-_]*[a-z0-9])?$`)
 
+// namespaceNameRegex matches safe single-segment namespace names (no separators or leading hyphens/dots).
+var namespaceNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+// ValidateSkillName validates a skill identifier for manifests, frontmatter, and scaffolding.
+func ValidateSkillName(name string) error {
+	if name == "" {
+		return fmt.Errorf("name is required")
+	}
+	if len(name) > 64 {
+		return fmt.Errorf("name must be at most 64 characters, got %d", len(name))
+	}
+	if !skillNameRegex.MatchString(name) {
+		return fmt.Errorf("name %q must be lowercase kebab-case (a-z, 0-9, hyphens, underscores)", name)
+	}
+	if strings.Contains(name, "--") {
+		return fmt.Errorf("name %q must not contain consecutive hyphens", name)
+	}
+	return nil
+}
+
+// ValidateNamespaceName validates that a source namespace is a safe single path segment.
+func ValidateNamespaceName(name string) error {
+	if name == "" {
+		return fmt.Errorf("namespace name is required")
+	}
+	if name == "." || name == ".." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("invalid namespace name %q: must not contain path separators or traversal segments", name)
+	}
+	if !namespaceNameRegex.MatchString(name) {
+		return fmt.Errorf("invalid namespace name %q: must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-'", name)
+	}
+	return nil
+}
+
 // ValidateFrontmatter validates a Frontmatter struct against the agentskills.io spec.
 func ValidateFrontmatter(f *Frontmatter) error {
-	if f.Name == "" {
-		return fmt.Errorf("frontmatter: name is required")
-	}
-	if len(f.Name) > 64 {
-		return fmt.Errorf("frontmatter: name must be at most 64 characters, got %d", len(f.Name))
-	}
-	if !skillNameRegex.MatchString(f.Name) {
-		return fmt.Errorf("frontmatter: name %q must be lowercase kebab-case (a-z, 0-9, hyphens)", f.Name)
-	}
-	if strings.Contains(f.Name, "--") {
-		return fmt.Errorf("frontmatter: name %q must not contain consecutive hyphens", f.Name)
+	if err := ValidateSkillName(f.Name); err != nil {
+		return fmt.Errorf("frontmatter: %w", err)
 	}
 	if f.Description == "" {
 		return fmt.Errorf("frontmatter: description is required")
@@ -42,8 +67,8 @@ func ValidateManifest(m *Manifest) error {
 	}
 
 	for skillName := range m.Skills {
-		if !skillNameRegex.MatchString(skillName) {
-			return fmt.Errorf("manifest: skill name %q must be lowercase kebab-case (a-z, 0-9, hyphens)", skillName)
+		if err := ValidateSkillName(skillName); err != nil {
+			return fmt.Errorf("manifest: skill %w", err)
 		}
 	}
 
@@ -73,10 +98,13 @@ func ValidateLockfile(l *Lockfile) error {
 	if l.AxenVersion != "1" {
 		return fmt.Errorf("lockfile: unsupported axen_version %q (expected \"1\")", l.AxenVersion)
 	}
-	validTypes := map[string]bool{"git": true, "local": true, "http": true}
+	validTypes := map[string]bool{"git": true, "local": true}
 	for name, entry := range l.Namespaces {
+		if err := ValidateNamespaceName(name); err != nil {
+			return fmt.Errorf("lockfile: %w", err)
+		}
 		if !validTypes[entry.Type] {
-			return fmt.Errorf("lockfile: namespace %q has invalid type %q (expected git, local, or http)", name, entry.Type)
+			return fmt.Errorf("lockfile: namespace %q has invalid type %q (expected git or local)", name, entry.Type)
 		}
 		if entry.Source == "" {
 			return fmt.Errorf("lockfile: namespace %q has empty source", name)

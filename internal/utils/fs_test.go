@@ -306,3 +306,49 @@ func TestFindSkillDirsDepthLimit(t *testing.T) {
 		t.Error("Expected NOT to find skill directory at depth 5, but did")
 	}
 }
+
+func TestCopyDirRejectsChainedSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks require elevated privileges on Windows")
+	}
+	tempDir := t.TempDir()
+	outsideFile := filepath.Join(tempDir, "secret.txt")
+	_ = os.WriteFile(outsideFile, []byte("secret"), 0644)
+
+	src := filepath.Join(tempDir, "src")
+	_ = os.MkdirAll(filepath.Join(src, "a"), 0755)
+	// a/link -> .. (resolves to src itself)
+	if err := os.Symlink("..", filepath.Join(src, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	// escape -> a/link/../../secret.txt (cleans inside src lexically, escapes via symlink)
+	if err := os.Symlink(filepath.Join("a", "link", "..", "..", "secret.txt"), filepath.Join(src, "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(tempDir, "dest")
+	if err := CopyDir(src, dest); err == nil {
+		t.Fatal("expected CopyDir to reject chained symlink escape")
+	}
+}
+
+func TestReadFileLimitedRegular(t *testing.T) {
+	tempDir := t.TempDir()
+	regular := filepath.Join(tempDir, "ok.txt")
+	_ = os.WriteFile(regular, []byte("hello"), 0644)
+
+	data, err := ReadFileLimitedRegular(regular, 10)
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("expected 'hello', got %q (err: %v)", data, err)
+	}
+	if _, err := ReadFileLimitedRegular(regular, 3); err == nil {
+		t.Fatal("expected size limit error")
+	}
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(tempDir, "sym.txt")
+		_ = os.Symlink(regular, link)
+		if _, err := ReadFileLimitedRegular(link, 10); err == nil {
+			t.Fatal("expected symlink to be rejected")
+		}
+	}
+}

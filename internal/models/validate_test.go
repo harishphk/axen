@@ -247,6 +247,16 @@ func TestValidateLockfile(t *testing.T) {
 			},
 			wantErr: "empty source",
 		},
+		{
+			name: "traversal namespace name",
+			l: Lockfile{
+				AxenVersion: "1",
+				Namespaces: map[string]NamespaceEntry{
+					"../../evil": {Source: "https://example.com/repo.git", Type: "git"},
+				},
+			},
+			wantErr: "invalid namespace name",
+		},
 	}
 
 	for _, tt := range tests {

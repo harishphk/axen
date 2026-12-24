@@ -23,8 +23,8 @@ A **Namespace** is the logical identifier for a source. For example, pulling fro
 
 **Targets** are the destination directories where different AI agents expect their skills to reside. 
 Axen comes with over **50+ built-in targets** covering both Windows and Unix conventions, including:
-- Cursor (`.cursor/rules`)
-- Claude (`~/Library/Application Support/Claude/skills`)
+- Cursor (`~/.cursor/skills/`)
+- Claude (`~/.claude/skills/` on Unix/macOS, `~/AppData/Roaming/Claude/skills/` on Windows)
 - GitHub Copilot
 - Roo
 - Windsurf

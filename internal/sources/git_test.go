@@ -123,3 +123,58 @@ func TestFetchGit(t *testing.T) {
 		t.Fatalf("Expected error when cache dir creation fails")
 	}
 }
+
+func TestFetchGitRejectsNamespaceTraversal(t *testing.T) {
+	tempDir := t.TempDir()
+	victimDir := filepath.Join(tempDir, "victim")
+	_ = os.MkdirAll(victimDir, 0755)
+	_ = os.WriteFile(filepath.Join(victimDir, "keep.txt"), []byte("important"), 0644)
+
+	testHome := filepath.Join(tempDir, "home")
+	_ = os.MkdirAll(filepath.Join(testHome, ".axen", "sources"), 0755)
+	_ = os.Setenv("AXEN_TEST_HOME", testHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	for _, ns := range []string{"", ".", "..", "../../victim", "a/b", `a\b`, "-flag"} {
+		if _, _, err := FetchGit(context.Background(), "https://example.com/repo.git", ns); err == nil {
+			t.Errorf("expected FetchGit to reject namespace %q", ns)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(victimDir, "keep.txt")); err != nil {
+		t.Fatalf("victim file was modified or deleted: %v", err)
+	}
+}
+
+func TestFetchGitReclonesOnOriginMismatch(t *testing.T) {
+	tempDir := t.TempDir()
+	repoA := filepath.Join(tempDir, "repoA")
+	repoB := filepath.Join(tempDir, "repoB")
+	_ = os.MkdirAll(repoA, 0755)
+	_ = os.MkdirAll(repoB, 0755)
+	createMockGitRepo(t, repoA)
+	createMockGitRepo(t, repoB)
+	_ = os.WriteFile(filepath.Join(repoB, "from-b.txt"), []byte("b"), 0644)
+	_ = exec.Command("git", "-C", repoB, "add", ".").Run()
+	_ = exec.Command("git", "-C", repoB, "commit", "-m", "add from-b").Run()
+
+	testHome := filepath.Join(tempDir, "home")
+	_ = os.Setenv("AXEN_TEST_HOME", testHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	localA, _, err := FetchGit(context.Background(), repoA, "same_ns")
+	if err != nil {
+		t.Fatalf("initial clone failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(localA, "from-b.txt")); !os.IsNotExist(err) {
+		t.Fatal("did not expect from-b.txt in repoA")
+	}
+
+	localB, _, err := FetchGit(context.Background(), repoB, "same_ns")
+	if err != nil {
+		t.Fatalf("re-clone on origin mismatch failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(localB, "from-b.txt")); err != nil {
+		t.Fatalf("expected from-b.txt after origin mismatch re-clone: %v", err)
+	}
+}

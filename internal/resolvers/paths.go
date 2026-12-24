@@ -56,6 +56,17 @@ func GetTemplatesDir() string {
 	return filepath.Join(GetAxenDir(), "templates")
 }
 
+func sanitizeDerivedNamespace(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if name == "." || name == ".." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+		return "local-skill"
+	}
+	return name
+}
+
 func DeriveNamespace(source string) string {
 	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "git@") {
 		cleaned := strings.TrimSuffix(source, ".git")
@@ -76,24 +87,24 @@ func DeriveNamespace(source string) string {
 				secondLast = parts[len(parts)-1]
 			}
 			if !strings.Contains(secondLast, ".") && secondLast != "" && secondLast != "http:" && secondLast != "https:" {
-				return secondLast + "__" + last
+				return sanitizeDerivedNamespace(secondLast + "__" + last)
 			}
 		}
-		return last
+		return sanitizeDerivedNamespace(last)
 	}
 
 	absolutePath, err := filepath.Abs(source)
 	if err != nil {
 		return "local-skill"
 	}
-	
+
 	dir := filepath.Dir(absolutePath)
 	base := filepath.Base(absolutePath)
-	
+
 	parent := filepath.Base(dir)
 	if parent != "" && parent != "." && parent != string(filepath.Separator) {
-		return parent + "__" + base
+		return sanitizeDerivedNamespace(parent + "__" + base)
 	}
-	
-	return base
+
+	return sanitizeDerivedNamespace(base)
 }

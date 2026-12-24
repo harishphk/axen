@@ -1,10 +1,11 @@
 package core
 
 import (
+	"path/filepath"
+
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/utils"
-	"path/filepath"
 )
 
 func GetSourcesIndexPath() string {
@@ -12,16 +13,13 @@ func GetSourcesIndexPath() string {
 }
 
 func ReadSourcesIndex() (*models.SourcesCache, error) {
-	cachePath := GetSourcesIndexPath()
-
-	if !utils.PathExists(cachePath) {
-		return models.NewSourcesCache(), nil
-	}
-
-	cache, err := utils.ReadJson[models.SourcesCache](cachePath)
+	cache, err := loadStateOrDefault(
+		GetSourcesIndexPath(),
+		func() models.SourcesCache { return *models.NewSourcesCache() },
+		"Cache file is corrupted, starting fresh",
+	)
 	if err != nil {
-		utils.Warn("Cache file is corrupted, starting fresh")
-		return models.NewSourcesCache(), nil
+		return nil, err
 	}
 
 	if cache.Namespaces == nil {

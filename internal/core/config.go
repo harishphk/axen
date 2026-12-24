@@ -1,31 +1,23 @@
 package core
 
 import (
-	"encoding/json"
-	"os"
-
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/utils"
 )
 
 func ReadConfig() (*models.Config, error) {
-	configPath := resolvers.GetConfigPath()
-	data, err := os.ReadFile(configPath)
+	config, err := loadStateOrDefault(
+		resolvers.GetConfigPath(),
+		func() models.Config { return *models.NewConfig() },
+		"Failed to parse config.json, using defaults",
+	)
 	if err != nil {
-		if os.IsNotExist(err) {
-			config := models.NewConfig()
-			config.Targets = models.GetDefaultTargets()
-			return config, nil
-		}
 		return nil, err
 	}
 
-	var config models.Config
-	if err := json.Unmarshal(data, &config); err != nil {
-		config := models.NewConfig()
+	if config.Targets == nil {
 		config.Targets = models.GetDefaultTargets()
-		return config, nil
 	}
 
 	return &config, nil
@@ -33,4 +25,16 @@ func ReadConfig() (*models.Config, error) {
 
 func WriteConfig(config *models.Config) error {
 	return utils.WriteJson(resolvers.GetConfigPath(), config)
+}
+
+func InitConfig() (*models.Config, error) {
+	configPath := resolvers.GetConfigPath()
+
+	if !utils.PathExists(configPath) {
+		config := models.NewConfig()
+		err := WriteConfig(config)
+		return config, err
+	}
+
+	return ReadConfig()
 }

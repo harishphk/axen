@@ -10,11 +10,7 @@
 
 ---
 
-Axen allows you to subscribe to multiple skill registries (sources like Git repositories, local directories, or HTTP URLs) and deploy them automatically to the configuration folders of 60+ AI assistants (targets like Cursor, Windsurf, Roo Code, and more).
-
-
-![Axen CLI Demo](docs/assets/demo.gif)
-*(Placeholder for CLI Demo)*
+Axen allows you to subscribe to multiple skill registries (sources like Git repositories or local directories) and deploy them automatically to the configuration folders of 50+ AI assistants (targets like Cursor, Windsurf, Roo Code, and more).
 
 ---
 
@@ -31,7 +27,7 @@ Axen is a CLI tool that acts as a decentralized package manager for AI Agent Ski
 
 ```text
 ┌─────────────────────────┐
-│  Decentralized Sources  │ ── (Git Repos, Local Folders, HTTP URLs)
+│  Decentralized Sources  │ ── (Git Repos, Local Folders)
 └────────────┬────────────┘
              │
              │ axen source add <url|path>
@@ -43,7 +39,7 @@ Axen is a CLI tool that acts as a decentralized package manager for AI Agent Ski
              │ axen install
              ▼
 ┌─────────────────────────┐
-│  60+ Universal Targets  │ ── (Cursor, Windsurf, Copilot, Roo, etc.)
+│  50+ Universal Targets  │ ── (Cursor, Windsurf, Copilot, Roo, etc.)
 └─────────────────────────┘
 ```
 
@@ -51,9 +47,9 @@ Axen is a CLI tool that acts as a decentralized package manager for AI Agent Ski
 
 ## ✨ Features
 
-*   **⚡ Multi-Source Support**: Fetch and install skills directly from remote Git repositories, local directories, or HTTP URLs. Add multiple sources to aggregate registries.
+*   **⚡ Multi-Source Support**: Fetch and install skills directly from remote Git repositories or local directories. Add multiple sources to aggregate registries.
 *   **⚙️ Config-Based Tracking**: Axen maintains state through a declarative `axen.json` manifest and an `axen-lock.json` lockfile. This ensures repeatable, idempotent installations and easy configuration sharing.
-*   **🔍 Intelligent Auto-Detection**: Automatically resolves installation paths across Windows, macOS, and Linux for Cursor, Windsurf, Roo Code, and 60+ other AI agents. No path configuration needed.
+*   **🔍 Intelligent Auto-Detection**: Automatically resolves installation paths across Windows, macOS, and Linux for Cursor, Windsurf, Roo Code, and 50+ other AI agents. No path configuration needed.
 *   **🔄 Opportunistic Auto-Updates**: Keep your installed skills up to date automatically. Sources can be configured for automatic background sync (`daily`, `weekly`) or explicit updates (`manual`).
 *   **🛠 Skill Scaffolding**: Use `axen create <name>` to instantly scaffold a new skill package with a standardized layout (`SKILL.md`, `scripts/`, `references/`) ready to share.
 *   **🎛 Granular Control & Conflict Resolution**: Choose exactly which skills go to which targets using `--skills` and `--targets` flags, and handle source overlaps gracefully with interactive conflict prompts or automated strategies (`--conflict-strategy=prompt|overwrite|keep`).
@@ -64,7 +60,7 @@ Axen is a CLI tool that acts as a decentralized package manager for AI Agent Ski
 
 ## 🎯 Popular Supported Tools
 
-Axen natively maps paths for **60+ AI tools** across Unix/macOS and Windows, sorted by popularity:
+Axen natively maps paths for **50+ AI tools** across Unix/macOS and Windows, sorted by popularity:
 
 *   **GitHub Copilot** (`.copilot/skills/`)
 *   **Cursor Editor** (`.cursor/skills/`)
@@ -77,7 +73,7 @@ Axen natively maps paths for **60+ AI tools** across Unix/macOS and Windows, sor
 *   **OpenHands** (`.openhands/skills/`)
 *   **Block Goose** (`.config/goose/skills/`)
 
-👉 *For the complete list of all 60+ targets and their exact system paths, see the [Supported AI Tools Documentation](https://axen.domains.workers.dev/reference/supported-tools).*
+👉 *For the complete list of all 50+ targets and their exact system paths, see the [Supported AI Tools Documentation](https://axen.domains.workers.dev/reference/supported-tools).*
 
 ---
 

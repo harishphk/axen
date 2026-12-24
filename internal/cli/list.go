@@ -27,7 +27,11 @@ func NewCmdList(deps *Dependencies) *cobra.Command {
 				return nil
 			}
 
-			cache, _ := core.ReadSourcesIndex()
+			cache, cacheErr := core.ReadSourcesIndex()
+			if cacheErr != nil {
+				utils.Warn("Could not read sources index: %v", cacheErr)
+				cache = nil
+			}
 			totalSkills := 0
 
 			// Sort namespace names for deterministic output
@@ -55,8 +59,10 @@ func NewCmdList(deps *Dependencies) *cobra.Command {
 
 				if len(entry.Skills.Installed) == 0 {
 					pterm.Println(pterm.Gray("  (no skills installed)"))
-					if cacheNs, ok := cache.Namespaces[name]; ok && len(cacheNs.Available) > 0 {
-						pterm.Println(pterm.Gray(fmt.Sprintf("  %d skill(s) available — run `axen install %s`", len(cacheNs.Available), name)))
+					if cache != nil {
+						if cacheNs, ok := cache.Namespaces[name]; ok && len(cacheNs.Available) > 0 {
+							pterm.Println(pterm.Gray(fmt.Sprintf("  %d skill(s) available — run `axen install %s`", len(cacheNs.Available), name)))
+						}
 					}
 					continue
 				}

@@ -96,8 +96,11 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 		if err != nil {
 			return err
 		}
-		scanned, _ := core.ScanSkills(".")
-		hasLocal := core.HasManifest(".") || len(scanned) > 0
+		hasLocal := core.HasManifest(".")
+		if !hasLocal {
+			scanned, _ := core.ScanSkills(".")
+			hasLocal = len(scanned) > 0
+		}
 		ns, err := ui.PromptNamespaceSelection(deps.Prompter, lockfile, hasLocal)
 		if err != nil {
 			return err
@@ -106,7 +109,12 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 	}
 
 	sourceURL := namespaceName
-	if namespaceName != "." {
+	if namespaceName == "." {
+		namespaceName = resolvers.DeriveNamespace(".")
+		if err := models.ValidateNamespaceName(namespaceName); err != nil {
+			namespaceName = "local-skill"
+		}
+	} else {
 		if opts.CachedManifest != nil && opts.CachedManifest.FetchResult != nil {
 			sourceURL = opts.CachedManifest.FetchResult.ResolvedSource
 		} else {
@@ -225,6 +233,21 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 		}
 	}
 
+	persistTargets := selectedTargets
+	isScopedInstall := len(opts.SkillFilter) > 0 || len(opts.BundleFilter) > 0
+	if isScopedInstall && !opts.AllSkills {
+		if lockfile == nil {
+			var err error
+			lockfile, err = core.ReadLockfile()
+			if err != nil {
+				return err
+			}
+		}
+		if _, nsExists := lockfile.Namespaces[namespaceName]; nsExists {
+			persistTargets = nil
+		}
+	}
+
 	spec := core.InstallSpec{
 		NamespaceName:  namespaceName,
 		SourceURL:      sourceURL,
@@ -232,7 +255,7 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 		AddSkills:      addSkills,
 		AddBundles:     addBundles,
 		SyncAll:        syncAll,
-		Targets:        selectedTargets,
+		Targets:        persistTargets,
 		TargetScope:    selectedTargets,
 		Force:          opts.Force,
 		DryRun:         opts.DryRun,

@@ -1,13 +1,14 @@
 package cli
 
 import (
-	"github.com/harishphk/axen/internal/utils"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/harishphk/axen/internal/models"
+	"github.com/harishphk/axen/internal/utils"
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 )
@@ -38,10 +39,7 @@ description: "<TODO: Describe what this skill does and when to use it>"
 `, name, title)
 }
 
-var (
-	createNameRegex   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
-	templateNameRegex = regexp.MustCompile(`(?m)^name:\s*.+$`)
-)
+var templateNameRegex = regexp.MustCompile(`(?m)^name:\s*.+$`)
 
 func NewCmdCreate(deps *Dependencies) *cobra.Command {
 	cmd := &cobra.Command{
@@ -61,12 +59,8 @@ func NewCmdCreate(deps *Dependencies) *cobra.Command {
 				return err
 			}
 
-			if !createNameRegex.MatchString(name) || len(name) > 64 {
-				return fmt.Errorf("invalid skill name %q. Must be lowercase kebab-case, 1-64 characters", name)
-			}
-
-			if strings.Contains(name, "--") {
-				return fmt.Errorf("invalid skill name %q. Must not contain consecutive hyphens", name)
+			if err := models.ValidateSkillName(name); err != nil {
+				return fmt.Errorf("invalid skill %w", err)
 			}
 
 			if utils.PathExists(outputDir) {

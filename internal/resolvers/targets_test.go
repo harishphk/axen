@@ -104,3 +104,35 @@ func TestTargets(t *testing.T) {
 		t.Errorf("Should have fallen back to default targets when config is broken")
 	}
 }
+
+func TestGetDetectedTargets_RootLevelTargets(t *testing.T) {
+	tmpDir := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tmpDir)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	ResetTargetPathCache()
+	defer ResetTargetPathCache()
+
+	// Remove any config so defaults apply
+	detected := GetDetectedTargets()
+	for _, name := range detected {
+		if name == "dexto" || name == "warp" {
+			t.Fatalf("did not expect root-level target %q to be detected when its dir does not exist", name)
+		}
+	}
+
+	_ = os.MkdirAll(filepath.Join(tmpDir, ".warp"), 0755)
+	detected = GetDetectedTargets()
+	foundWarp := false
+	for _, name := range detected {
+		if name == "warp" {
+			foundWarp = true
+		}
+		if name == "dexto" {
+			t.Fatalf("did not expect dexto to be detected")
+		}
+	}
+	if !foundWarp {
+		t.Fatalf("expected warp to be detected once ~/.warp exists")
+	}
+}

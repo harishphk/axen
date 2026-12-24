@@ -32,24 +32,37 @@ detect_platform() {
 
 fetch_latest_tag() {
   echo "Detecting latest release..."
-  LATEST_TAG=$(curl -s "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+  LATEST_TAG=$(curl --proto '=https' --tlsv1.2 -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
   if [ -z "${LATEST_TAG}" ]; then
     # Fallback if GitHub API is rate-limited
-    LATEST_TAG=$(curl -s -o /dev/null -w "%{redirect_url}" "https://github.com/${GITHUB_REPO}/releases/latest" | awk -F'/' '{print $NF}')
+    LATEST_TAG=$(curl --proto '=https' --tlsv1.2 -sS -o /dev/null -w "%{redirect_url}" "https://github.com/${GITHUB_REPO}/releases/latest" | awk -F'/' '{print $NF}')
   fi
 
   if [ -z "${LATEST_TAG}" ]; then
     echo "Error: Could not retrieve latest release tag."
     exit 1
   fi
+
+  case "${LATEST_TAG}" in
+    v[0-9]*.[0-9]*.[0-9]*|[0-9]*.[0-9]*.[0-9]*)
+      if ! echo "${LATEST_TAG}" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+        echo "Error: Invalid release tag format: ${LATEST_TAG}"
+        exit 1
+      fi
+      ;;
+    *)
+      echo "Error: Invalid release tag format: ${LATEST_TAG}"
+      exit 1
+      ;;
+  esac
 }
 
 check_current_version() {
-  if [ "${FORCE:-0}" != "1" ] && command -v "${BINARY_NAME}" >/dev/null 2>&1; then
+  if [ "${AXEN_FORCE:-${FORCE:-0}}" != "1" ] && command -v "${BINARY_NAME}" >/dev/null 2>&1; then
     CURRENT_VERSION=$("${BINARY_NAME}" --version 2>/dev/null | awk '{print $NF}')
     if [ -n "${CURRENT_VERSION}" ] && { [ "${CURRENT_VERSION}" = "${LATEST_TAG}" ] || [ "${CURRENT_VERSION}" = "${LATEST_TAG#v}" ]; }; then
       echo "Axen is already up to date (${CURRENT_VERSION})."
-      echo "To force reinstall, run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/install.sh | FORCE=1 sh"
+      echo "To force reinstall, run: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/install.sh | AXEN_FORCE=1 sh"
       exit 0
     fi
   fi
@@ -65,13 +78,13 @@ download_and_verify() {
   cd "${TEMP_DIR}"
 
   echo "Downloading from ${DOWNLOAD_URL}..."
-  if ! curl -fsSL -o "${FILENAME}" "${DOWNLOAD_URL}"; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL -o "${FILENAME}" "${DOWNLOAD_URL}"; then
     echo "Error: Download failed. Release binary may not be available for this platform."
     exit 1
   fi
 
   echo "Downloading checksums..."
-  if ! curl -fsSL -o "checksums.txt" "${CHECKSUM_URL}"; then
+  if ! curl --proto '=https' --tlsv1.2 -fsSL -o "checksums.txt" "${CHECKSUM_URL}"; then
     echo "Error: Could not download checksums file."
     exit 1
   fi
@@ -88,7 +101,8 @@ download_and_verify() {
       exit 1
     fi
   else
-    echo "Warning: No checksum utility found (sha256sum or shasum). Skipping verification."
+    echo "Error: No checksum utility found (sha256sum or shasum). Cannot verify download integrity."
+    exit 1
   fi
 
   echo "Extracting..."

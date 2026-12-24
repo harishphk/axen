@@ -69,12 +69,16 @@ func TestManifestManager(t *testing.T) {
 		t.Fatalf("Expected error on invalid json")
 	}
 
-	// 6. MergeManifest
+	// 6. MergeManifest preserves Bundles and PathOverride
 	existing := models.NewManifest("test-ns")
 	existing.Targets = []string{"t1"}
 	existing.Skills["old-skill"] = models.SkillEntry{
-		Path:    "old",
-		Version: "0.9",
+		Path:         "old",
+		Version:      "0.9",
+		PathOverride: "custom/old-skill",
+	}
+	existing.Bundles = map[string]models.Bundle{
+		"default": {Description: "Default bundle", Skills: []string{"old-skill"}, IsDefault: true},
 	}
 
 	newScanned := []ScannedSkill{
@@ -103,10 +107,13 @@ func TestManifestManager(t *testing.T) {
 	if len(merged.Skills) != 2 {
 		t.Fatalf("Expected 2 skills, got %d", len(merged.Skills))
 	}
-	if merged.Skills["old-skill"].Path != "old-updated" || merged.Skills["old-skill"].Version != "0.9" {
-		t.Fatalf("Expected path updated but version kept. Got: %v", merged.Skills["old-skill"])
+	if merged.Skills["old-skill"].Path != "old-updated" || merged.Skills["old-skill"].Version != "0.9" || merged.Skills["old-skill"].PathOverride != "custom/old-skill" {
+		t.Fatalf("Expected path updated, version & path_override kept. Got: %v", merged.Skills["old-skill"])
 	}
 	if merged.Skills["new-skill"].Version != "2.0" {
 		t.Fatalf("Expected new skill version 2.0")
+	}
+	if len(merged.Bundles) != 1 || !merged.Bundles["default"].IsDefault {
+		t.Fatalf("Expected bundles to be preserved, got: %v", merged.Bundles)
 	}
 }

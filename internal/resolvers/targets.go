@@ -1,45 +1,65 @@
 package resolvers
 
 import (
+	"errors"
+	"maps"
+	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/utils"
 )
 
-var cachedTargetPaths map[string]string
+var (
+	cachedTargetPathsMu sync.RWMutex
+	cachedTargetPaths   map[string]string
+)
 
-func GetTargetPaths() map[string]string {
+func ensureTargetPaths() {
+	cachedTargetPathsMu.RLock()
+	loaded := cachedTargetPaths != nil
+	cachedTargetPathsMu.RUnlock()
+	if loaded {
+		return
+	}
+
+	cachedTargetPathsMu.Lock()
+	defer cachedTargetPathsMu.Unlock()
 	if cachedTargetPaths != nil {
-		return cachedTargetPaths
+		return
 	}
 
-	targets := make(map[string]string)
-	defaultTargets := models.GetDefaultTargets()
-	for k, v := range defaultTargets {
-		targets[k] = v
-	}
+	targets := models.GetDefaultTargets()
 
 	configPath := GetConfigPath()
-	if utils.PathExists(configPath) {
-		config, err := utils.ReadJson[models.Config](configPath)
-		if err != nil {
+	config, err := utils.ReadJson[models.Config](configPath)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
 			utils.Warn("Failed to parse config.json, using defaults")
-		} else {
-			for k, v := range config.Targets {
-				targets[k] = v
-			}
+		}
+	} else {
+		for k, v := range config.Targets {
+			targets[k] = v
 		}
 	}
 
 	cachedTargetPaths = targets
-	return targets
+}
+
+func GetTargetPaths() map[string]string {
+	ensureTargetPaths()
+	cachedTargetPathsMu.RLock()
+	defer cachedTargetPathsMu.RUnlock()
+	return maps.Clone(cachedTargetPaths)
 }
 
 func ResolveTargetPath(targetName string) *string {
-	targets := GetTargetPaths()
-	path, ok := targets[targetName]
+	ensureTargetPaths()
+	cachedTargetPathsMu.RLock()
+	path, ok := cachedTargetPaths[targetName]
+	cachedTargetPathsMu.RUnlock()
 	if !ok {
 		return nil
 	}
@@ -57,17 +77,21 @@ func GetKnownTargets() []string {
 	return keys
 }
 
-// GetDetectedTargets returns only targets whose parent agent directory
-// exists on disk. For example, "cursor" (~/.cursor/skills/) is only returned
-// if ~/.cursor/ exists, meaning the user actually has Cursor installed.
+// GetDetectedTargets returns only targets whose agent directory exists on disk.
+// For targets ending in "skills" (e.g. ~/.cursor/skills/), the parent agent
+// directory (~/.cursor) is checked. For root-level targets without a /skills/
+// subdirectory (e.g. ~/.dexto/, ~/.warp/), the target directory itself is checked.
 func GetDetectedTargets() []string {
 	targets := GetTargetPaths()
 	var detected []string
+	home := filepath.Clean(GetHomeDir())
 	for name, path := range targets {
 		expanded := filepath.Clean(ExpandTilde(path))
-		// Get the parent agent dir (e.g. ~/.cursor from ~/.cursor/skills)
-		parentDir := filepath.Dir(expanded)
-		if utils.PathExists(parentDir) {
+		checkDir := filepath.Dir(expanded)
+		if checkDir == home {
+			checkDir = expanded
+		}
+		if utils.PathExists(checkDir) {
 			detected = append(detected, name)
 		}
 	}
@@ -76,11 +100,15 @@ func GetDetectedTargets() []string {
 }
 
 func IsKnownTarget(targetName string) bool {
-	targets := GetTargetPaths()
-	_, ok := targets[targetName]
+	ensureTargetPaths()
+	cachedTargetPathsMu.RLock()
+	_, ok := cachedTargetPaths[targetName]
+	cachedTargetPathsMu.RUnlock()
 	return ok
 }
 
 func ResetTargetPathCache() {
+	cachedTargetPathsMu.Lock()
 	cachedTargetPaths = nil
+	cachedTargetPathsMu.Unlock()
 }

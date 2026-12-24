@@ -21,8 +21,8 @@ grep '"default_update_policy": "weekly"' $AXEN_TEST_HOME/.axen/config.json
 
 # Test invalid update policy rejection
 ! exec axen config set default_update_policy invalid_policy
-stdout 'invalid update policy'
+stderr 'invalid update policy'
 
 # Test unknown config key
 ! exec axen config get unknown_key
-stdout 'unknown key'
+stderr 'unknown key'

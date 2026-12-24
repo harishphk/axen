@@ -20,10 +20,11 @@ axen source remove <name> [flags]
 ### Options inherited from parent commands
 
 ```
-  -v, --verbose   Enable verbose/debug logging
+      --no-color   Disable colored output
+  -v, --verbose    Enable verbose/debug logging
 ```
 
 ### SEE ALSO
 
-* [axen source](axen_source.md)	 - Manage skill sources (add, remove, list)
+* [axen source](/commands/axen_source/)	 - Manage skill sources (add, remove, list)
 

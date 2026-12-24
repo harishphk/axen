@@ -1,6 +1,7 @@
 # Axen installer script for Windows PowerShell
 
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # Define repository info
 $GitHubRepo = "harishphk/axen"
@@ -20,7 +21,6 @@ function Get-LatestTag {
     Write-Host "Detecting latest release..."
     $ReleaseUrl = "https://api.github.com/repos/$GitHubRepo/releases/latest"
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $Response = Invoke-RestMethod -Uri $ReleaseUrl -UseBasicParsing
         return $Response.tag_name
     } catch {
@@ -30,7 +30,10 @@ function Get-LatestTag {
         try {
             $Response = $Request.GetResponse()
             $RedirectUrl = $Response.Headers["Location"]
-            return $RedirectUrl.Split('/')[-1]
+            if (-not $RedirectUrl) {
+                Write-Error "Could not retrieve redirect location for latest release."
+            }
+            return $RedirectUrl.TrimEnd('/').Split('/')[-1]
         } catch {
             Write-Error "Could not retrieve latest release tag."
         }
@@ -38,7 +41,7 @@ function Get-LatestTag {
 }
 
 function Test-AlreadyUpToDate($latestTag) {
-    $force = $env:AXEN_FORCE -eq "1"
+    $force = ($env:AXEN_FORCE -eq "1") -or ($env:FORCE -eq "1")
     if (-not $force -and (Get-Command axen -ErrorAction SilentlyContinue)) {
         try {
             $currentOutput = & axen --version 2>$null
@@ -68,7 +71,9 @@ function Update-UserPath($installDir) {
     if (-not $isInstalledInPath) {
         Write-Warning "The installation directory '$installDir' is not in your User PATH."
         Write-Host "Adding '$installDir' to User PATH environment variable..."
-        $newPath = $pathValue + ";" + $installDir
+        $validPaths = @($paths | Where-Object { $_ -and $_.Trim() -ne "" })
+        $validPaths += $installDir
+        $newPath = $validPaths -join ";"
         [System.Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
         Write-Host "PATH updated. Please restart your terminal/PowerShell window to use 'axen'."
     }
@@ -79,6 +84,9 @@ function Install-Axen {
     $latestTag = Get-LatestTag
     if (-not $latestTag) {
         Write-Error "Could not parse latest release tag."
+    }
+    if ($latestTag -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+        Write-Error "Invalid release tag format: $latestTag"
     }
 
     if (Test-AlreadyUpToDate $latestTag) {
@@ -104,23 +112,20 @@ function Install-Axen {
         Invoke-WebRequest -Uri $downloadUrl -OutFile $zipPath -UseBasicParsing
 
         Write-Host "Verifying checksum..."
-        try {
-            Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath -UseBasicParsing
-            $expectedHash = ""
-            Get-Content $checksumPath | ForEach-Object {
-                $parts = $_ -split "\s+"
-                if ($parts.Length -ge 2 -and $parts[1].Trim() -eq $fileName) {
-                    $expectedHash = $parts[0].Trim().ToLower()
-                }
+        Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath -UseBasicParsing
+        $expectedHash = ""
+        Get-Content $checksumPath | ForEach-Object {
+            $parts = $_ -split "\s+"
+            if ($parts.Length -ge 2 -and $parts[1].Trim() -eq $fileName) {
+                $expectedHash = $parts[0].Trim().ToLower()
             }
-            if ($expectedHash) {
-                $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-                if ($actualHash -ne $expectedHash) {
-                    Write-Error "Checksum verification failed! Expected: $expectedHash, got: $actualHash"
-                }
-            }
-        } catch {
-            Write-Warning "Could not verify checksum: $_"
+        }
+        if (-not $expectedHash) {
+            Write-Error "Checksum entry for '$fileName' not found in checksums.txt. Aborting installation."
+        }
+        $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+        if ($actualHash -ne $expectedHash) {
+            Write-Error "Checksum verification failed! Expected: $expectedHash, got: $actualHash"
         }
 
         Write-Host "Extracting..."

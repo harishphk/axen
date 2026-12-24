@@ -9,6 +9,35 @@ import (
 	"github.com/pterm/pterm"
 )
 
+type TargetItem struct {
+	SkillName string
+	Target    string
+	Path      string
+}
+
+func PrintGroupedTargets(prefix string, items []TargetItem) {
+	groups := make(map[string][]string)
+	for _, item := range items {
+		groups[item.Target] = append(groups[item.Target], item.SkillName)
+	}
+
+	var targets []string
+	for t := range groups {
+		targets = append(targets, t)
+	}
+	sort.Strings(targets)
+
+	for _, t := range targets {
+		skills := groups[t]
+		sort.Strings(skills)
+		skillLabels := make([]string, len(skills))
+		for i, s := range skills {
+			skillLabels[i] = pterm.Bold.Sprint(s)
+		}
+		pterm.Printf("  %s %s: %s\n", prefix, pterm.Cyan(t), strings.Join(skillLabels, ", "))
+	}
+}
+
 func PrintDryRunBanner() {
 	pterm.Printf("\n%s %s\n\n", pterm.BgCyan.Sprint(pterm.Black(" DRY RUN ")), pterm.Gray("— no changes will be made"))
 }
@@ -44,7 +73,7 @@ func PrintInstallResults(namespaceName string, installed []core.InstallResult, p
 	if len(conflicts) > 0 {
 		var normalConflictsCount int
 		for _, r := range conflicts {
-			if r.Status == "conflict" {
+			if r.Status == core.InstallStatusConflict {
 				normalConflictsCount++
 			}
 		}
@@ -53,45 +82,22 @@ func PrintInstallResults(namespaceName string, installed []core.InstallResult, p
 		}
 	}
 
-	var untrackedSkipped []struct {
-		SkillName string
-		Target    string
-	}
+	var untrackedSkipped []TargetItem
 	for _, r := range installed {
 		for _, d := range r.SkippedDestinations {
-			untrackedSkipped = append(untrackedSkipped, struct{ SkillName, Target string }{r.SkillName, d.Target})
+			untrackedSkipped = append(untrackedSkipped, TargetItem{SkillName: r.SkillName, Target: d.Target, Path: d.Path})
 		}
 	}
 	for _, r := range conflicts {
 		for _, d := range r.SkippedDestinations {
-			untrackedSkipped = append(untrackedSkipped, struct{ SkillName, Target string }{r.SkillName, d.Target})
+			untrackedSkipped = append(untrackedSkipped, TargetItem{SkillName: r.SkillName, Target: d.Target, Path: d.Path})
 		}
 	}
 
 	if len(untrackedSkipped) > 0 {
 		pterm.Println()
 		pterm.Warning.Println("⚠ Warning: The following skill(s) already exist in your target(s) and were skipped to prevent overwriting:")
-		
-		groups := make(map[string][]string)
-		for _, skip := range untrackedSkipped {
-			groups[skip.Target] = append(groups[skip.Target], skip.SkillName)
-		}
-
-		var targets []string
-		for t := range groups {
-			targets = append(targets, t)
-		}
-		sort.Strings(targets)
-
-		for _, t := range targets {
-			skills := groups[t]
-			sort.Strings(skills)
-			var skillLabels []string
-			for _, s := range skills {
-				skillLabels = append(skillLabels, pterm.Bold.Sprint(s))
-			}
-			pterm.Printf("  - %s: %s\n", pterm.Cyan(t), strings.Join(skillLabels, ", "))
-		}
+		PrintGroupedTargets("-", untrackedSkipped)
 		pterm.Println()
 		pterm.Info.Println("To force overwrite them, run:")
 		if namespaceName == "" || namespaceName == "." {

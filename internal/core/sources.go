@@ -57,6 +57,23 @@ type SourceAddRequest struct {
 	Manifest      *models.Manifest
 }
 
+// upsertSourcesCache refreshes the sources.json cache entry for namespace from manifest.
+func upsertSourcesCache(namespace string, manifest *models.Manifest) error {
+	if manifest == nil {
+		return nil
+	}
+	cache, _ := ReadSourcesIndex()
+	if cache == nil {
+		cache = models.NewSourcesCache()
+	}
+	cacheNs := models.CacheNamespace{Available: make(map[string]models.AvailableSkill, len(manifest.Skills))}
+	for skillName, entry := range manifest.Skills {
+		cacheNs.Available[skillName] = models.AvailableSkill{Path: entry.Path, Version: entry.Version}
+	}
+	cache.Namespaces[namespace] = cacheNs
+	return WriteSourcesIndex(cache)
+}
+
 // AddSource registers a new source namespace in the lockfile and updates the sources cache.
 func AddSource(req SourceAddRequest) error {
 	lockfile, err := ReadLockfile()
@@ -81,22 +98,7 @@ func AddSource(req SourceAddRequest) error {
 		}
 	}
 
-	if req.Manifest != nil {
-		cache, _ := ReadSourcesIndex()
-		if cache == nil {
-			cache = models.NewSourcesCache()
-		}
-		cacheNs := models.CacheNamespace{Available: make(map[string]models.AvailableSkill)}
-		for skillName, entry := range req.Manifest.Skills {
-			cacheNs.Available[skillName] = models.AvailableSkill{Path: entry.Path, Version: entry.Version}
-		}
-		cache.Namespaces[req.NamespaceName] = cacheNs
-		if err := WriteSourcesIndex(cache); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return upsertSourcesCache(req.NamespaceName, req.Manifest)
 }
 
 // SetSourcePolicy updates the auto-update policy for an existing registered source namespace.

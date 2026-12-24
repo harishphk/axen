@@ -33,12 +33,16 @@ func NewCmdInit(deps *Dependencies) *cobra.Command {
 			spinner, _ := utils.StartSpinner("Scanning for skills in " + dir + "...")
 			scanned, err := core.ScanSkills(dir)
 			if err != nil {
-				spinner.Fail("Failed to scan skills: " + err.Error())
+				if spinner != nil {
+					spinner.Fail("Failed to scan skills: " + err.Error())
+				}
 				return err
 			}
 
 			if len(scanned) == 0 {
-				spinner.Warning("No skill directories found (looking for folders containing SKILL.md)")
+				if spinner != nil {
+					spinner.Warning("No skill directories found (looking for folders containing SKILL.md)")
+				}
 				return nil
 			}
 

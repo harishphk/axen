@@ -12,7 +12,6 @@ type SourceType string
 const (
 	SourceTypeGit         SourceType = "git"
 	SourceTypeLocal       SourceType = "local"
-	SourceTypeHttp        SourceType = "http"
 	SourceTypeUnsupported SourceType = "unsupported"
 )
 
@@ -23,11 +22,32 @@ type FetchResult struct {
 	ResolvedSource string
 }
 
+func hasGitRemoteHelper(source string) bool {
+	prefix := source
+	if idx := strings.IndexByte(source, '/'); idx != -1 {
+		prefix = source[:idx]
+	}
+	return strings.Contains(prefix, "::")
+}
+
+func isUnsafeGitURL(source string) bool {
+	lower := strings.ToLower(strings.TrimSpace(source))
+	return strings.HasPrefix(lower, "-") ||
+		strings.HasPrefix(lower, "git://-") ||
+		strings.HasPrefix(lower, "ssh://-") ||
+		strings.HasPrefix(lower, "git@-") ||
+		hasGitRemoteHelper(lower)
+}
+
 func DetectSourceType(source string) SourceType {
-	if strings.HasPrefix(source, "ext::") {
+	lower := strings.ToLower(source)
+	if isUnsafeGitURL(source) {
 		return SourceTypeUnsupported
 	}
-	if strings.HasPrefix(source, "https://") || strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "git://") || strings.HasPrefix(source, "git@") || strings.HasSuffix(source, ".git") {
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git://") || strings.HasPrefix(lower, "git@") {
+		return SourceTypeGit
+	}
+	if strings.HasSuffix(lower, ".git") && !strings.Contains(source, ":") {
 		return SourceTypeGit
 	}
 	if strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") || filepath.IsAbs(source) {
@@ -37,7 +57,11 @@ func DetectSourceType(source string) SourceType {
 }
 
 func IsGitHubShorthand(source string) bool {
-	if strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") || strings.HasPrefix(source, "http") || strings.HasPrefix(source, "git") || filepath.IsAbs(source) {
+	lower := strings.ToLower(source)
+	if strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") ||
+		strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ssh://") || strings.HasPrefix(lower, "git://") ||
+		strings.HasPrefix(lower, "git@") || strings.Contains(source, "::") || filepath.IsAbs(source) {
 		return false
 	}
 
@@ -77,8 +101,6 @@ func FetchSource(ctx context.Context, source string, namespaceName string) (*Fet
 			return nil, err
 		}
 		return &FetchResult{LocalPath: localPath, Ref: ref, Type: SourceTypeLocal, ResolvedSource: localPath}, nil
-	case SourceTypeHttp:
-		return nil, utils.NewSourceError("HTTP/ZIP sources are not yet supported (coming in v1.1)", source)
 	case SourceTypeUnsupported:
 		return nil, utils.NewSourceError("Invalid source format. For GitHub, use 'owner/repo' or a full URL. For local directories, use a path starting with './', '/', or '~/'.", originalSource)
 	default:
