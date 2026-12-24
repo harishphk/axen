@@ -78,6 +78,8 @@ func TestDeriveNamespace(t *testing.T) {
 		{"/local/path/to/skill", "to__skill"},
 		{"../relative/skill", "relative__skill"},
 		{"http://test:", ""},
+		{"https://evil.com/..", "local-skill"},
+		{"https://evil.com/.", "local-skill"},
 	}
 
 	for _, c := range cases {

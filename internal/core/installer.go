@@ -1,14 +1,19 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"github.com/harishphk/axen/internal/models"
-	"github.com/harishphk/axen/internal/resolvers"
-	"github.com/harishphk/axen/internal/utils"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/harishphk/axen/internal/models"
+	"github.com/harishphk/axen/internal/resolvers"
+	"github.com/harishphk/axen/internal/utils"
 )
 
 type Destination struct {
@@ -16,11 +21,20 @@ type Destination struct {
 	Path   string
 }
 
+type InstallStatus string
+
+const (
+	InstallStatusInstalled         InstallStatus = "installed"
+	InstallStatusSkipped           InstallStatus = "skipped"
+	InstallStatusConflict          InstallStatus = "conflict"
+	InstallStatusUntrackedConflict InstallStatus = "untracked_conflict"
+)
+
 type InstallResult struct {
 	SkillName           string
 	Destinations        []Destination
 	SkippedDestinations []Destination
-	Status              string // "installed" | "skipped" | "conflict" | "untracked_conflict"
+	Status              InstallStatus
 }
 
 type ConflictCandidate struct {
@@ -64,24 +78,105 @@ func ExcludeSkillFromNamespace(lockfile *models.Lockfile, ns string, skillName s
 	lockfile.Namespaces[ns] = entry
 }
 
-func isTargetTracked(lockfile *models.Lockfile, skillName string, target string) bool {
+func buildLockfileIndexes(lockfile *models.Lockfile) (tracked map[string]bool, owner map[string]string) {
+	tracked = make(map[string]bool)
+	owner = make(map[string]string)
 	if lockfile == nil {
-		return false
+		return tracked, owner
 	}
-	for _, nsEntry := range lockfile.Namespaces {
-		if ls, ok := nsEntry.Skills.Installed[skillName]; ok {
+	for nsName, nsEntry := range lockfile.Namespaces {
+		for skillName, ls := range nsEntry.Skills.Installed {
+			if _, exists := owner[skillName]; !exists {
+				owner[skillName] = nsName
+			}
 			ts := ls.Targets
 			if len(ts) == 0 {
 				ts = nsEntry.Targets
 			}
 			for _, t := range ts {
-				if t == target {
-					return true
-				}
+				tracked[skillName+":"+t] = true
 			}
 		}
 	}
-	return false
+	return tracked, owner
+}
+
+func resolveSkillSourceDir(sourceDir, entryPath string) (string, error) {
+	cleanSrc := filepath.Clean(sourceDir)
+	cleanPath := filepath.Clean(entryPath)
+	if strings.HasPrefix(cleanPath, "..") || filepath.IsAbs(cleanPath) {
+		return "", fmt.Errorf("invalid path %q", entryPath)
+	}
+	skillSourceDir := filepath.Join(cleanSrc, cleanPath)
+	if !utils.PathExists(skillSourceDir) {
+		return "", fmt.Errorf("skill path %s: %w", entryPath, os.ErrNotExist)
+	}
+	realSrc, err := filepath.EvalSymlinks(cleanSrc)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve source dir: %w", err)
+	}
+	realSkillDir, err := filepath.EvalSymlinks(skillSourceDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve skill path %q: %w", entryPath, err)
+	}
+	if realSkillDir != realSrc && !strings.HasPrefix(realSkillDir, realSrc+string(filepath.Separator)) {
+		return "", fmt.Errorf("invalid path %q escapes source directory via symlink", entryPath)
+	}
+	return realSkillDir, nil
+}
+
+// ResolveSkillDestination validates and resolves a skill destination path inside baseTargetDir,
+// blocking path traversal, root-target overwrites, and symlink escapes through existing parents.
+func ResolveSkillDestination(baseTargetDir, skillName, pathOverride string) (string, error) {
+	base := filepath.Clean(baseTargetDir)
+	var destPath string
+	if pathOverride == "" {
+		destPath = filepath.Join(base, skillName)
+	} else {
+		cleanOverride := filepath.Clean(pathOverride)
+		if cleanOverride == "." || cleanOverride == ".." || strings.HasPrefix(cleanOverride, ".."+string(filepath.Separator)) || filepath.IsAbs(cleanOverride) {
+			return "", fmt.Errorf("invalid path_override %q", pathOverride)
+		}
+		destPath = filepath.Join(base, cleanOverride)
+	}
+	destPath = filepath.Clean(destPath)
+	if !strings.HasPrefix(destPath, base+string(filepath.Separator)) || destPath == base {
+		return "", fmt.Errorf("destination %q escapes target directory %q", destPath, base)
+	}
+
+	// Ensure existing base/ancestor symlinks do not redirect writes/deletes outside baseTargetDir
+	if realBase, err := filepath.EvalSymlinks(base); err == nil {
+		check := destPath
+		for {
+			if realCheck, evalErr := filepath.EvalSymlinks(check); evalErr == nil {
+				if realCheck != realBase && !strings.HasPrefix(realCheck, realBase+string(filepath.Separator)) {
+					return "", fmt.Errorf("invalid path_override %q escapes target directory via symlink", pathOverride)
+				}
+				break
+			}
+			parent := filepath.Dir(check)
+			if parent == check {
+				break
+			}
+			check = parent
+		}
+	}
+
+	return destPath, nil
+}
+
+func workerPoolSize(total int) int {
+	n := runtime.GOMAXPROCS(0)
+	if n > 8 {
+		n = 8
+	}
+	if n < 1 {
+		n = 1
+	}
+	if total < n {
+		return total
+	}
+	return n
 }
 
 func InstallSkills(
@@ -109,6 +204,12 @@ func InstallSkills(
 		}
 	}
 
+	activeTargetSet := make(map[string]bool, len(activeTargets))
+	for _, t := range activeTargets {
+		activeTargetSet[t] = true
+	}
+	trackedSet, skillOwner := buildLockfileIndexes(lockfile)
+
 	defer func() {
 		if !options.DryRun && utils.PathExists(stagingDir) {
 			_ = utils.RemoveDir(stagingDir)
@@ -119,11 +220,8 @@ func InstallSkills(
 		_ = utils.EnsureDir(stagingDir)
 	}
 
-	var stageWg sync.WaitGroup
-	stageErrs := make(chan error, len(manifest.Skills)*len(allTargets)+1)
-
 	var skillNames []string
-	filterMap := make(map[string]bool)
+	filterMap := make(map[string]bool, len(options.SkillFilter))
 	for _, f := range options.SkillFilter {
 		filterMap[f] = true
 	}
@@ -136,6 +234,32 @@ func InstallSkills(
 	}
 	sort.Strings(skillNames)
 
+	resolveTargetsForSkill := func(skillEntry models.SkillEntry) []string {
+		skillTargets := manifest.Targets
+		if len(skillEntry.Targets) > 0 {
+			skillTargets = skillEntry.Targets
+		} else if len(skillTargets) == 0 {
+			skillTargets = activeTargets
+		}
+		seen := make(map[string]bool, len(skillTargets))
+		var out []string
+		for _, t := range skillTargets {
+			if activeTargetSet[t] && !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+
+	type resolvedPlan struct {
+		skillSourceDir string
+		sourceErr      error
+		dests          []Destination
+		invalidTargets []string
+	}
+	plans := make(map[string]resolvedPlan, len(skillNames))
+
 	var untrackedConflicts []UntrackedConflict
 	for _, skillName := range skillNames {
 		skillEntry, ok := manifest.Skills[skillName]
@@ -143,58 +267,30 @@ func InstallSkills(
 			continue
 		}
 
-		cleanPath := filepath.Clean(skillEntry.Path)
-		if strings.HasPrefix(cleanPath, "..") || filepath.IsAbs(cleanPath) {
-			continue
-		}
-		skillSourceDir := filepath.Join(sourceDir, cleanPath)
-		if !utils.PathExists(skillSourceDir) {
+		skillSourceDir, err := resolveSkillSourceDir(sourceDir, skillEntry.Path)
+		if err != nil {
+			plans[skillName] = resolvedPlan{sourceErr: err}
 			continue
 		}
 
-		hasSkillOverride := len(skillEntry.Targets) > 0
-		skillTargets := manifest.Targets
-		if hasSkillOverride {
-			skillTargets = skillEntry.Targets
-		} else if len(skillTargets) == 0 {
-			skillTargets = activeTargets
-		}
-
-		for _, target := range skillTargets {
-			isActive := false
-			for _, at := range activeTargets {
-				if at == target {
-					isActive = true
-					break
-				}
-			}
-			if !hasSkillOverride && !isActive {
-				continue
-			}
-
+		var rp resolvedPlan
+		rp.skillSourceDir = skillSourceDir
+		for _, target := range resolveTargetsForSkill(skillEntry) {
 			targetPath := resolvers.ResolveTargetPath(target)
 			if targetPath == nil {
+				rp.invalidTargets = append(rp.invalidTargets, target)
 				continue
 			}
 
-			baseTargetDir := filepath.Clean(*targetPath)
-			destPath := skillEntry.PathOverride
-			if destPath == "" {
-				destPath = filepath.Join(baseTargetDir, skillName)
-			} else {
-				cleanOverride := filepath.Clean(destPath)
-				if strings.HasPrefix(cleanOverride, "..") || filepath.IsAbs(cleanOverride) {
-					continue
-				}
-				destPath = filepath.Join(baseTargetDir, cleanOverride)
-			}
-
-			destPath = filepath.Clean(destPath)
-			if !strings.HasPrefix(destPath, baseTargetDir+string(filepath.Separator)) && destPath != baseTargetDir {
+			destPath, err := ResolveSkillDestination(*targetPath, skillName, skillEntry.PathOverride)
+			if err != nil {
+				rp.invalidTargets = append(rp.invalidTargets, target)
 				continue
 			}
 
-			if utils.PathExists(destPath) && !isTargetTracked(lockfile, skillName, target) {
+			rp.dests = append(rp.dests, Destination{Target: target, Path: destPath})
+
+			if utils.PathExists(destPath) && !trackedSet[skillName+":"+target] {
 				untrackedConflicts = append(untrackedConflicts, UntrackedConflict{
 					SkillName: skillName,
 					Target:    target,
@@ -202,6 +298,7 @@ func InstallSkills(
 				})
 			}
 		}
+		plans[skillName] = rp
 	}
 
 	skipTargets := make(map[string]bool)
@@ -228,36 +325,47 @@ func InstallSkills(
 		}
 	}
 
+	var cachedSources *models.SourcesCache
+	sourcesLoaded := false
+	claimedDestPaths := make(map[string]string) // destPath -> owning skillName in this run
+	type stageJob struct {
+		skillName string
+		srcDir    string
+		destDir   string
+	}
+	var stageJobs []stageJob
+
 	for _, skillName := range skillNames {
 		skillEntry := manifest.Skills[skillName]
+		rp := plans[skillName]
 
-		cleanPath := filepath.Clean(skillEntry.Path)
-		if strings.HasPrefix(cleanPath, "..") || filepath.IsAbs(cleanPath) {
-			utils.Warn("Skill %q has an invalid path %q, skipping", skillName, skillEntry.Path)
-			results = append(results, InstallResult{SkillName: skillName, Status: "skipped"})
+		if rp.sourceErr != nil {
+			if errors.Is(rp.sourceErr, os.ErrNotExist) {
+				utils.Warn("Skill %q not found at %s, skipping", skillName, skillEntry.Path)
+			} else {
+				utils.Warn("Skill %q has an invalid path %q, skipping", skillName, skillEntry.Path)
+			}
+			results = append(results, InstallResult{SkillName: skillName, Status: InstallStatusSkipped})
 			continue
 		}
-		skillSourceDir := filepath.Join(sourceDir, cleanPath)
+		skillSourceDir := rp.skillSourceDir
 
-		if !utils.PathExists(skillSourceDir) {
-			utils.Warn("Skill %q not found at %s, skipping", skillName, skillEntry.Path)
-			results = append(results, InstallResult{SkillName: skillName, Status: "skipped"})
-			continue
-		}
-
-		existingOwnerNs, _ := FindSkillNamespace(lockfile, skillName)
+		existingOwnerNs := skillOwner[skillName]
 		if existingOwnerNs != "" && existingOwnerNs != namespaceName {
 			if options.Force || options.ConflictStrategy == "overwrite" {
 				ExcludeSkillFromNamespace(lockfile, existingOwnerNs, skillName)
 			} else if !options.DryRun && (options.ConflictStrategy == "prompt" || options.ConflictStrategy == "") {
-				cache, _ := ReadSourcesIndex()
+				if !sourcesLoaded {
+					cachedSources, _ = ReadSourcesIndex()
+					sourcesLoaded = true
+				}
 
 				var candidates []ConflictCandidate
 				candidates = append(candidates, ConflictCandidate{Namespace: existingOwnerNs, IsInstalled: true, IsExcluded: false})
 				candidates = append(candidates, ConflictCandidate{Namespace: namespaceName, IsInstalled: false, IsExcluded: false})
 
-				if cache != nil {
-					for cNs, cData := range cache.Namespaces {
+				if cachedSources != nil {
+					for cNs, cData := range cachedSources.Namespaces {
 						if cNs == existingOwnerNs || cNs == namespaceName {
 							continue
 						}
@@ -288,100 +396,70 @@ func InstallSkills(
 						if selectedNs != existingOwnerNs {
 							utils.Info("To activate %q from %q, run: axen install %s --skills %s", skillName, selectedNs, selectedNs, skillName)
 						}
-						results = append(results, InstallResult{SkillName: skillName, Status: "conflict"})
+						results = append(results, InstallResult{SkillName: skillName, Status: InstallStatusConflict})
 						continue
-					} else {
-						ExcludeSkillFromNamespace(lockfile, existingOwnerNs, skillName)
 					}
+					ExcludeSkillFromNamespace(lockfile, existingOwnerNs, skillName)
 				} else {
 					utils.Warn(`⚠ Conflict: "%s" already installed from "%s".`, skillName, existingOwnerNs)
-					results = append(results, InstallResult{SkillName: skillName, Status: "conflict"})
+					results = append(results, InstallResult{SkillName: skillName, Status: InstallStatusConflict})
 					continue
 				}
 			} else {
 				utils.Warn(`⚠ Conflict: "%s" already installed from "%s".`, skillName, existingOwnerNs)
-				results = append(results, InstallResult{SkillName: skillName, Status: "conflict"})
+				results = append(results, InstallResult{SkillName: skillName, Status: InstallStatusConflict})
 				continue
 			}
-		}
-
-		hasSkillOverride := len(skillEntry.Targets) > 0
-		skillTargets := manifest.Targets
-		if hasSkillOverride {
-			skillTargets = skillEntry.Targets
-		} else if len(skillTargets) == 0 {
-			skillTargets = activeTargets
 		}
 
 		var destinations []Destination
 		var skippedDestinations []Destination
 
-		for _, target := range skillTargets {
-			isActive := false
-			for _, at := range activeTargets {
-				if at == target {
-					isActive = true
-					break
-				}
-			}
-
-			if !hasSkillOverride && !isActive {
-				continue
-			}
-
-			targetPath := resolvers.ResolveTargetPath(target)
-			if targetPath == nil {
-				utils.Warn("Unknown target %q, skipping", target)
-				continue
-			}
-
-			baseTargetDir := filepath.Clean(*targetPath)
-			destPath := skillEntry.PathOverride
-			if destPath == "" {
-				destPath = filepath.Join(baseTargetDir, skillName)
+		for _, badTarget := range rp.invalidTargets {
+			if resolvers.ResolveTargetPath(badTarget) == nil {
+				utils.Warn("Unknown target %q, skipping", badTarget)
 			} else {
-				cleanOverride := filepath.Clean(destPath)
-				if strings.HasPrefix(cleanOverride, "..") || filepath.IsAbs(cleanOverride) {
-					utils.Warn("Skill %q has an invalid path_override %q, skipping target %s", skillName, destPath, target)
-					continue
-				}
-				destPath = filepath.Join(baseTargetDir, cleanOverride)
-			}
-
-			destPath = filepath.Clean(destPath)
-			if !strings.HasPrefix(destPath, baseTargetDir+string(filepath.Separator)) && destPath != baseTargetDir {
-				utils.Warn("Skill %q destination %q escapes target directory %q, skipping", skillName, destPath, baseTargetDir)
-				continue
-			}
-
-			key := skillName + ":" + target
-			if skipTargets[key] {
-				skippedDestinations = append(skippedDestinations, Destination{Target: target, Path: destPath})
-				continue
-			}
-
-			destinations = append(destinations, Destination{Target: target, Path: destPath})
-
-			if options.DryRun {
-				utils.Info("  INSTALL  %s → %s (%s)", skillName, destPath, target)
-			} else {
-				stagingSkillDir := filepath.Join(stagingDir, target, skillName)
-				stageWg.Add(1)
-				go func(src, dest string) {
-					defer stageWg.Done()
-					if err := utils.CopyDir(src, dest); err != nil {
-						stageErrs <- err
-					}
-				}(skillSourceDir, stagingSkillDir)
+				utils.Warn("Skill %q has an invalid path_override %q, skipping target %s", skillName, skillEntry.PathOverride, badTarget)
 			}
 		}
 
-		status := "installed"
+		for _, dest := range rp.dests {
+			target := dest.Target
+			destPath := dest.Path
+
+			if prevSkill, exists := claimedDestPaths[destPath]; exists && prevSkill != skillName {
+				utils.Warn("Skill %q destination %q collides with %q, skipping target %s", skillName, destPath, prevSkill, target)
+				continue
+			}
+			claimedDestPaths[destPath] = skillName
+
+			key := skillName + ":" + target
+			if skipTargets[key] {
+				skippedDestinations = append(skippedDestinations, dest)
+				continue
+			}
+
+			destinations = append(destinations, dest)
+
+			if options.DryRun {
+				utils.Info("  INSTALL  %s → %s (%s)", skillName, destPath, target)
+			}
+		}
+
+		if !options.DryRun && len(destinations) > 0 {
+			stageJobs = append(stageJobs, stageJob{
+				skillName: skillName,
+				srcDir:    skillSourceDir,
+				destDir:   filepath.Join(stagingDir, "skills", skillName),
+			})
+		}
+
+		status := InstallStatusInstalled
 		if len(destinations) == 0 {
 			if len(skippedDestinations) > 0 {
-				status = "untracked_conflict"
+				status = InstallStatusUntrackedConflict
 			} else {
-				status = "skipped"
+				status = InstallStatusSkipped
 			}
 		}
 		results = append(results, InstallResult{
@@ -393,84 +471,147 @@ func InstallSkills(
 	}
 
 	if !options.DryRun {
-		stageWg.Wait()
-		close(stageErrs)
-		for err := range stageErrs {
-			return nil, fmt.Errorf("failed to copy to staging: %w", err)
+		// Phase A: Stage each unique skill once using a bounded worker pool with early cancel
+		if len(stageJobs) > 0 {
+			stageCtx, cancelStage := context.WithCancel(context.Background())
+			defer cancelStage()
+
+			workers := workerPoolSize(len(stageJobs))
+			jobsCh := make(chan stageJob, len(stageJobs))
+			stageErrs := make(chan error, len(stageJobs))
+			var stageWg sync.WaitGroup
+			for range workers {
+				stageWg.Add(1)
+				go func() {
+					defer stageWg.Done()
+					for job := range jobsCh {
+						if stageCtx.Err() != nil {
+							return
+						}
+						if err := utils.CopyDir(job.srcDir, job.destDir); err != nil {
+							stageErrs <- err
+							cancelStage()
+							return
+						}
+					}
+				}()
+			}
+			for _, job := range stageJobs {
+				jobsCh <- job
+			}
+			close(jobsCh)
+			stageWg.Wait()
+			close(stageErrs)
+			for err := range stageErrs {
+				return nil, fmt.Errorf("failed to copy to staging: %w", err)
+			}
 		}
 
 		type rollbackInfo struct {
 			Dest       Destination
 			BackupPath string
 		}
+		type copyJob struct {
+			src       string
+			dst       string
+			dest      Destination
+			skillName string
+		}
 
-		var mu sync.Mutex
-		var successfulCopies []Destination
-		var backups []rollbackInfo
-
-		var finalWg sync.WaitGroup
-		finalErrs := make(chan error, len(results)*len(allTargets)+1)
-
+		var copyJobs []copyJob
 		for _, result := range results {
-			if result.Status != "installed" {
+			if result.Status != InstallStatusInstalled {
 				continue
 			}
 			for _, dest := range result.Destinations {
-				stagingSkillDir := filepath.Join(stagingDir, dest.Target, result.SkillName)
-				finalWg.Add(1)
-				go func(src, dst string, d Destination, skillName string) {
-					defer finalWg.Done()
-
-					backupPath := filepath.Join(stagingDir, "backup", d.Target, skillName)
-					if utils.PathExists(dst) {
-						if err := utils.CopyDir(dst, backupPath); err != nil {
-							finalErrs <- fmt.Errorf("failed to back up %s: %w", dst, err)
-							return
-						}
-						mu.Lock()
-						backups = append(backups, rollbackInfo{Dest: d, BackupPath: backupPath})
-						mu.Unlock()
-
-						if err := utils.RemoveDir(dst); err != nil {
-							finalErrs <- fmt.Errorf("failed to remove original %s: %w", dst, err)
-							return
-						}
-					}
-
-					if err := utils.EnsureDir(filepath.Dir(dst)); err != nil {
-						finalErrs <- err
-						return
-					}
-					if err := utils.CopyDir(src, dst); err != nil {
-						finalErrs <- err
-						return
-					}
-
-					mu.Lock()
-					successfulCopies = append(successfulCopies, d)
-					mu.Unlock()
-				}(stagingSkillDir, dest.Path, dest, result.SkillName)
+				copyJobs = append(copyJobs, copyJob{
+					src:       filepath.Join(stagingDir, "skills", result.SkillName),
+					dst:       dest.Path,
+					dest:      dest,
+					skillName: result.SkillName,
+				})
 			}
 		}
 
-		finalWg.Wait()
-		close(finalErrs)
-
+		var mu sync.Mutex
+		var touched []Destination
+		var backups []rollbackInfo
 		var firstErr error
-		for err := range finalErrs {
-			firstErr = err
-			break
+
+		if len(copyJobs) > 0 {
+			copyCtx, cancelCopy := context.WithCancel(context.Background())
+			defer cancelCopy()
+
+			workers := workerPoolSize(len(copyJobs))
+			jobsCh := make(chan copyJob, len(copyJobs))
+			finalErrs := make(chan error, len(copyJobs))
+			var finalWg sync.WaitGroup
+
+			for range workers {
+				finalWg.Add(1)
+				go func() {
+					defer finalWg.Done()
+					for job := range jobsCh {
+						if copyCtx.Err() != nil {
+							return
+						}
+						backupPath := filepath.Join(stagingDir, "backup", job.dest.Target, job.skillName)
+						if utils.PathExists(job.dst) {
+							if err := utils.CopyDir(job.dst, backupPath); err != nil {
+								finalErrs <- fmt.Errorf("failed to back up %s: %w", job.dst, err)
+								cancelCopy()
+								return
+							}
+							mu.Lock()
+							backups = append(backups, rollbackInfo{Dest: job.dest, BackupPath: backupPath})
+							touched = append(touched, job.dest)
+							mu.Unlock()
+
+							if err := utils.RemoveDir(job.dst); err != nil {
+								finalErrs <- fmt.Errorf("failed to remove original %s: %w", job.dst, err)
+								cancelCopy()
+								return
+							}
+						} else {
+							mu.Lock()
+							touched = append(touched, job.dest)
+							mu.Unlock()
+						}
+
+						if err := utils.EnsureDir(filepath.Dir(job.dst)); err != nil {
+							finalErrs <- err
+							cancelCopy()
+							return
+						}
+						if err := utils.CopyDir(job.src, job.dst); err != nil {
+							finalErrs <- err
+							cancelCopy()
+							return
+						}
+					}
+				}()
+			}
+
+			for _, job := range copyJobs {
+				jobsCh <- job
+			}
+			close(jobsCh)
+			finalWg.Wait()
+			close(finalErrs)
+
+			for err := range finalErrs {
+				firstErr = err
+				break
+			}
 		}
 
 		if firstErr != nil {
 			utils.Warn("Installation failed. Rolling back changes...")
 
-			// 1. Clean all destination directories touched in this run
-			for _, result := range results {
-				for _, dest := range result.Destinations {
-					if utils.PathExists(dest.Path) {
-						_ = utils.RemoveDir(dest.Path)
-					}
+			// 1. Clean ONLY destination directories actually touched/backed up in this run
+			for _, dest := range touched {
+				if utils.PathExists(dest.Path) {
+					_ = utils.RemoveDir(dest.Path)
 				}
 			}
 
@@ -492,6 +633,10 @@ func InstallSkills(
 }
 
 func UninstallSkillFromTargets(skillName string, targets []string, dryRun bool) ([]Destination, error) {
+	return UninstallSkillFromTargetsWithOverride(skillName, "", targets, dryRun)
+}
+
+func UninstallSkillFromTargetsWithOverride(skillName, pathOverride string, targets []string, dryRun bool) ([]Destination, error) {
 	if skillName == "" || skillName == "." || skillName == ".." || strings.Contains(skillName, "/") || strings.Contains(skillName, "\\") {
 		return nil, fmt.Errorf("critical safety error: Invalid skill name %q prevents destructive operations", skillName)
 	}
@@ -501,22 +646,34 @@ func UninstallSkillFromTargets(skillName string, targets []string, dryRun bool) 
 	}
 
 	var removed []Destination
+	var firstErr error
 	for _, target := range targets {
 		targetPath := resolvers.ResolveTargetPath(target)
 		if targetPath == nil {
 			continue
 		}
-		skillPath := filepath.Join(*targetPath, skillName)
+		skillPath, err := ResolveSkillDestination(*targetPath, skillName, pathOverride)
+		if err != nil {
+			utils.Warn("Skill %q has an invalid path_override %q, skipping uninstall for target %s", skillName, pathOverride, target)
+			continue
+		}
 		if utils.PathExists(skillPath) {
 			if dryRun {
 				utils.Info("  REMOVE  %s ← %s (%s)", skillName, skillPath, target)
+				removed = append(removed, Destination{Target: target, Path: skillPath})
 			} else {
-				_ = utils.RemoveDir(skillPath)
+				if err := utils.RemoveDir(skillPath); err != nil {
+					utils.Warn("Failed to remove %s (%s): %v", skillName, skillPath, err)
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				removed = append(removed, Destination{Target: target, Path: skillPath})
 			}
-			removed = append(removed, Destination{Target: target, Path: skillPath})
 		}
 	}
-	return removed, nil
+	return removed, firstErr
 }
 
 type PrunedSkill struct {
@@ -536,7 +693,7 @@ func PruneSkills(
 	newState := make(map[string][]string)
 	for _, res := range newInstallResults {
 		switch res.Status {
-		case "installed":
+		case InstallStatusInstalled:
 			var tgs []string
 			for _, d := range res.Destinations {
 				tgs = append(tgs, d.Target)
@@ -559,7 +716,7 @@ func PruneSkills(
 		}
 	}
 
-	filterMap := make(map[string]bool)
+	filterMap := make(map[string]bool, len(filter))
 	for _, f := range filter {
 		filterMap[f] = true
 	}
@@ -579,13 +736,13 @@ func PruneSkills(
 		}
 
 		if !exists {
-			removed, _ := UninstallSkillFromTargets(skillName, oldTargets, dryRun)
-			if len(removed) > 0 {
+			removed, err := UninstallSkillFromTargetsWithOverride(skillName, oldInfo.PathOverride, oldTargets, dryRun)
+			if err == nil {
 				prunes = append(prunes, PrunedSkill{SkillName: skillName, Removed: removed})
 			}
 		} else {
 			var targetsToRemove []string
-			newTargetsMap := make(map[string]bool)
+			newTargetsMap := make(map[string]bool, len(newTargets))
 			for _, nt := range newTargets {
 				newTargetsMap[nt] = true
 			}
@@ -596,8 +753,8 @@ func PruneSkills(
 			}
 
 			if len(targetsToRemove) > 0 {
-				removed, _ := UninstallSkillFromTargets(skillName, targetsToRemove, dryRun)
-				if len(removed) > 0 {
+				removed, err := UninstallSkillFromTargetsWithOverride(skillName, oldInfo.PathOverride, targetsToRemove, dryRun)
+				if err == nil && len(removed) > 0 {
 					prunes = append(prunes, PrunedSkill{SkillName: skillName, Removed: removed})
 				}
 			}

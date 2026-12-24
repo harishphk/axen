@@ -1,12 +1,17 @@
 package core
 
 import (
+	"encoding/json"
+	"path/filepath"
+
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/utils"
-	"path/filepath"
 )
 
-const ManifestFilename = "axen.json"
+const (
+	ManifestFilename = "axen.json"
+	maxManifestSize  = 4 << 20 // 4 MiB
+)
 
 func ReadManifest(dirPath string) (*models.Manifest, error) {
 	manifestPath := filepath.Join(dirPath, ManifestFilename)
@@ -15,8 +20,13 @@ func ReadManifest(dirPath string) (*models.Manifest, error) {
 		return nil, utils.NewManifestError("No " + ManifestFilename + " found in " + dirPath)
 	}
 
-	manifest, err := utils.ReadJson[models.Manifest](manifestPath)
+	data, err := utils.ReadFileLimitedRegular(manifestPath, maxManifestSize)
 	if err != nil {
+		return nil, utils.NewManifestError("Invalid " + ManifestFilename + ": " + err.Error())
+	}
+
+	var manifest models.Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, utils.NewManifestError("Invalid " + ManifestFilename + ": " + err.Error())
 	}
 
@@ -57,6 +67,16 @@ func MergeManifest(existing *models.Manifest, scanned []ScannedSkill) *models.Ma
 		Skills:      make(map[string]models.SkillEntry),
 	}
 
+	if len(existing.Bundles) > 0 {
+		merged.Bundles = make(map[string]models.Bundle, len(existing.Bundles))
+		for k, v := range existing.Bundles {
+			skillsCopy := make([]string, len(v.Skills))
+			copy(skillsCopy, v.Skills)
+			v.Skills = skillsCopy
+			merged.Bundles[k] = v
+		}
+	}
+
 	for k, v := range existing.Skills {
 		merged.Skills[k] = v
 	}
@@ -74,9 +94,10 @@ func MergeManifest(existing *models.Manifest, scanned []ScannedSkill) *models.Ma
 				version = existingSkill.Version
 			}
 			merged.Skills[name] = models.SkillEntry{
-				Path:    skill.RelativePath,
-				Version: version,
-				Targets: existingSkill.Targets,
+				Path:         skill.RelativePath,
+				Version:      version,
+				Targets:      existingSkill.Targets,
+				PathOverride: existingSkill.PathOverride,
 			}
 		} else {
 			merged.Skills[name] = models.SkillEntry{

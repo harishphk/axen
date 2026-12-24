@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -33,13 +35,10 @@ func TestNewFrontmatterError(t *testing.T) {
 	}
 }
 
-func TestNewConflictError(t *testing.T) {
-	err := NewConflictError("skill1", "old_ns", "new_ns")
-	if err.Code != "CONFLICT_ERROR" {
-		t.Errorf("Expected CONFLICT_ERROR, got %s", err.Code)
-	}
-	if !strings.Contains(err.Message, "already installed") {
-		t.Errorf("Unexpected message: %s", err.Message)
+func TestWrapFileSystemErrorUnwrap(t *testing.T) {
+	err := WrapFileSystemError("read failed", "/missing", os.ErrNotExist)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected errors.Is(err, os.ErrNotExist) to be true")
 	}
 }
 

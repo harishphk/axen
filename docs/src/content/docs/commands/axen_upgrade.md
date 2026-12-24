@@ -21,10 +21,11 @@ axen upgrade [flags]
 ### Options inherited from parent commands
 
 ```
-  -v, --verbose   Enable verbose/debug logging
+      --no-color   Disable colored output
+  -v, --verbose    Enable verbose/debug logging
 ```
 
 ### SEE ALSO
 
-* [axen](axen.md)	 - Axen - A minimal skill manager for AI agents
+* [axen](/commands/axen/)	 - Axen - A minimal skill manager for AI agents
 

@@ -94,7 +94,7 @@ func runUpdate(ctx context.Context, deps *Dependencies, targetNs string, dryRun 
 		if len(res.Warnings) > 0 {
 			fmt.Println()
 			for _, w := range res.Warnings {
-				utils.Warn(w)
+				utils.Warn("%s", w)
 			}
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -211,7 +212,7 @@ func TestMergeIntent(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Save original for mutation check
-			origBundles := copyStrings(tt.current.Bundles)
+			origBundles := slices.Clone(tt.current.Bundles)
 
 			result := MergeIntent(tt.current, tt.action)
 
@@ -653,7 +654,7 @@ func TestPersistState_PreservesPolicyAndNilManifest(t *testing.T) {
 	}
 
 	// Should not panic even if manifest is nil
-	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed); err != nil {
+	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed, false); err != nil {
 		t.Fatalf("persistState failed: %v", err)
 	}
 
@@ -1570,5 +1571,104 @@ func TestEngine_SourceOperations(t *testing.T) {
 	}
 	if sources[0].UpdatePolicy != "weekly" {
 		t.Errorf("expected weekly policy, got %s", sources[0].UpdatePolicy)
+	}
+}
+
+func TestEngine_Remove_OfflineFailsClosedForSyncAll(t *testing.T) {
+	tempHome, targetDest := setupEngineTestEnv(t)
+	skillDir := filepath.Join(targetDest, "s1")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# s1"), 0644)
+	skillDir2 := filepath.Join(targetDest, "s2")
+	_ = os.MkdirAll(skillDir2, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir2, "SKILL.md"), []byte("# s2"), 0644)
+
+	lf := models.NewLockfile()
+	lf.Namespaces["offline-ns"] = models.NamespaceEntry{
+		Source:  filepath.Join(tempHome, "missing-source"),
+		Type:    "local",
+		SyncAll: true,
+		Targets: []string{"test-agent"},
+		Skills: models.NamespaceSkills{
+			Installed: map[string]models.LockfileSkill{
+				"s1": {},
+				"s2": {},
+			},
+		},
+	}
+	if err := WriteLockfile(lf); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := NewEngine()
+	_, err := engine.Remove(context.Background(), RemoveSpec{
+		NamespaceName: "offline-ns",
+		RemoveSkills:  []string{"s1"},
+	})
+	if err == nil {
+		t.Fatal("expected partial remove to fail closed when manifest cannot be fetched")
+	}
+	if _, statErr := os.Stat(filepath.Join(skillDir2, "SKILL.md")); statErr != nil {
+		t.Fatalf("unrelated skill s2 was deleted: %v", statErr)
+	}
+}
+
+func TestEngine_ScopedTargetInstallPreservesExistingTargets(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	t1 := filepath.Join(tempHome, "t1")
+	t2 := filepath.Join(tempHome, "t2")
+	_ = os.MkdirAll(t1, 0755)
+	_ = os.MkdirAll(t2, 0755)
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t1": t1, "t2": t2}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	createLocalTestSkill(t, srcDir, "s1", "# s1")
+	manifest := &models.Manifest{
+		AxenVersion: "1",
+		Name:        "ns",
+		Skills:      map[string]models.SkillEntry{"s1": {Path: "s1"}},
+	}
+	_ = WriteManifest(srcDir, manifest)
+
+	engine := NewEngine()
+	// Install to both t1 and t2
+	_, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "ns",
+		SourceURL:     srcDir,
+		AddSkills:     []string{"s1"},
+		Targets:       []string{"t1", "t2"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-install s1 scoped to t1 only
+	_, err = engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "ns",
+		SourceURL:     srcDir,
+		AddSkills:     []string{"s1"},
+		SkillScope:    []string{"s1"},
+		TargetScope:   []string{"t1"},
+		Force:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lf, err := ReadLockfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotTargets := lf.Namespaces["ns"].Skills.Installed["s1"].Targets
+	if len(gotTargets) != 0 {
+		// When merged targets == namespace default ["t1", "t2"], isOverride is false (empty slice inherits both)
+		if !slices.Equal(gotTargets, []string{"t1", "t2"}) {
+			t.Fatalf("expected s1 targets to keep both t1 and t2, got %v", gotTargets)
+		}
 	}
 }

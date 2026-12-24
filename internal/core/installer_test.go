@@ -509,3 +509,248 @@ func TestUntrackedConflicts(t *testing.T) {
 	}
 }
 
+func TestInstallSkills_RejectsDotPathOverride(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	targetDir := filepath.Join(tempHome, "target")
+	_ = os.MkdirAll(targetDir, 0755)
+	_ = os.WriteFile(filepath.Join(targetDir, "existing.txt"), []byte("keep me"), 0644)
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	skillDir := filepath.Join(srcDir, "evil")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("evil"), 0644)
+
+	manifest := models.NewManifest("evil-ns")
+	manifest.Skills["evil"] = models.SkillEntry{
+		Path:         "evil",
+		PathOverride: ".",
+	}
+
+	results, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "evil-ns", InstallOptions{
+		Force:   true,
+		Targets: []string{"t"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 || results[0].Status != "skipped" {
+		t.Fatalf("expected skill with path_override '.' to be skipped, got %v", results)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "existing.txt")); err != nil {
+		t.Fatalf("existing file inside target dir was deleted: %v", err)
+	}
+}
+
+func TestInstallSkills_SkillOverrideRespectsSelectedTargets(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	t1 := filepath.Join(tempHome, "t1")
+	t2 := filepath.Join(tempHome, "t2")
+	_ = os.MkdirAll(t1, 0755)
+	_ = os.MkdirAll(t2, 0755)
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t1": t1, "t2": t2}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	skillDir := filepath.Join(srcDir, "s1")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("s1"), 0644)
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["s1"] = models.SkillEntry{
+		Path:    "s1",
+		Targets: []string{"t2"},
+	}
+
+	results, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Targets: []string{"t1"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 || results[0].Status != "skipped" {
+		t.Fatalf("expected skill targeting unselected t2 to be skipped, got %v", results)
+	}
+	if _, err := os.Stat(filepath.Join(t2, "s1")); !os.IsNotExist(err) {
+		t.Fatalf("manifest bypassed user's selected targets and wrote to t2")
+	}
+}
+
+func TestInstallSkills_RollbackPreservesUnbackedUpSkill(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	targetDir := filepath.Join(tempHome, "target")
+	existingSkill := filepath.Join(targetDir, "s1")
+	_ = os.MkdirAll(existingSkill, 0755)
+	_ = os.WriteFile(filepath.Join(existingSkill, "keep.txt"), []byte("precious"), 0644)
+
+	// Place an unreadable file inside existing skill so backup CopyDir fails
+	secretFile := filepath.Join(existingSkill, "unreadable.txt")
+	_ = os.WriteFile(secretFile, []byte("locked"), 0000)
+	defer func() { _ = os.Chmod(secretFile, 0644) }()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can read 0000 files")
+	}
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	skillDir := filepath.Join(srcDir, "s1")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("new"), 0644)
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["s1"] = models.SkillEntry{Path: "s1"}
+
+	_, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Force:   true,
+		Targets: []string{"t"},
+	})
+	if err == nil {
+		t.Fatal("expected install to fail when backup fails")
+	}
+	if _, statErr := os.Stat(filepath.Join(existingSkill, "keep.txt")); statErr != nil {
+		t.Fatalf("rollback deleted unbacked-up pre-existing skill: %v", statErr)
+	}
+}
+
+func TestInstallSkills_RejectsSkillPathSymlinkEscape(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	outsideDir := filepath.Join(tempHome, "outside-secret")
+	_ = os.MkdirAll(filepath.Join(outsideDir, "sub"), 0755)
+	_ = os.WriteFile(filepath.Join(outsideDir, "sub", "secret.txt"), []byte("secret"), 0644)
+
+	targetDir := filepath.Join(tempHome, "target")
+	_ = os.MkdirAll(targetDir, 0755)
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	_ = os.MkdirAll(srcDir, 0755)
+	if err := os.Symlink(outsideDir, filepath.Join(srcDir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := models.NewManifest("evil-ns")
+	manifest.Skills["exfil"] = models.SkillEntry{Path: "link/sub"}
+
+	results, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "evil-ns", InstallOptions{
+		Targets: []string{"t"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 || results[0].Status != "skipped" {
+		t.Fatalf("expected symlink-escaped skill path to be skipped, got %v", results)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "exfil", "secret.txt")); !os.IsNotExist(err) {
+		t.Fatalf("secret file was copied outside source directory")
+	}
+}
+
+func TestInstallSkills_RejectsPathOverrideSymlinkAndCollision(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	outside := filepath.Join(tempHome, "outside")
+	_ = os.MkdirAll(outside, 0755)
+
+	targetDir := filepath.Join(tempHome, "target")
+	_ = os.MkdirAll(targetDir, 0755)
+	if err := os.Symlink(outside, filepath.Join(targetDir, "sym")); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	for _, s := range []string{"a", "b", "sym-escape"} {
+		d := filepath.Join(srcDir, s)
+		_ = os.MkdirAll(d, 0755)
+		_ = os.WriteFile(filepath.Join(d, "SKILL.md"), []byte(s), 0644)
+	}
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["sym-escape"] = models.SkillEntry{Path: "sym-escape", PathOverride: "sym/sub"}
+	manifest.Skills["a"] = models.SkillEntry{Path: "a", PathOverride: "shared"}
+	manifest.Skills["b"] = models.SkillEntry{Path: "b", PathOverride: "shared"}
+
+	results, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Targets: []string{"t"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	statusBySkill := map[string]InstallStatus{}
+	for _, r := range results {
+		statusBySkill[r.SkillName] = r.Status
+	}
+	if statusBySkill["sym-escape"] != "skipped" {
+		t.Fatalf("expected sym-escape to be skipped, got %v", statusBySkill)
+	}
+	if statusBySkill["a"] != "installed" || statusBySkill["b"] != "skipped" {
+		t.Fatalf("expected colliding skill b to be skipped, got %v", statusBySkill)
+	}
+}
+
+func TestInstallSkills_BackupSkillNameDoesNotCollide(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	targetDir := filepath.Join(tempHome, "target")
+	existingOther := filepath.Join(targetDir, "other")
+	_ = os.MkdirAll(existingOther, 0755)
+	_ = os.WriteFile(filepath.Join(existingOther, "old.txt"), []byte("old"), 0644)
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	for _, name := range []string{"backup", "other"} {
+		d := filepath.Join(srcDir, name)
+		_ = os.MkdirAll(d, 0755)
+		_ = os.WriteFile(filepath.Join(d, "SKILL.md"), []byte(name), 0644)
+	}
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["backup"] = models.SkillEntry{Path: "backup"}
+	manifest.Skills["other"] = models.SkillEntry{Path: "other"}
+
+	_, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Force:   true,
+		Targets: []string{"t"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDir, "backup", "t")); !os.IsNotExist(err) {
+		t.Fatalf("backup staging collided with skill named 'backup'")
+	}
+}
+

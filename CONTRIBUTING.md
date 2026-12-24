@@ -9,7 +9,7 @@ This document provides guidelines and workflows for contributing to the Axen cod
 ## 🛠 Local Development Setup
 
 To build and run Axen locally, you need the following prerequisites installed on your system:
-*   [Go 1.22+](https://go.dev/doc/install)
+*   [Go 1.26+](https://go.dev/doc/install)
 *   [Git](https://git-scm.com/)
 
 ### Steps:
@@ -36,16 +36,16 @@ To build and run Axen locally, you need the following prerequisites installed on
 
 ## 🎨 Adding a New AI Target
 
-Axen comes with built-in path resolution for over 60 AI assistants. If you find an editor, assistant, or tool that is missing, adding it is easy:
+Axen comes with built-in path resolution for over 50 AI assistants. If you find an editor, assistant, or tool that is missing, adding it is easy:
 
-1.  Open the [internal/models/config.go](file:///Users/p.kumar/Developer/projects/prod/axen/internal/models/config.go) file.
+1.  Open the [internal/models/config.go](internal/models/config.go) file.
 2.  Add your target to both maps:
     *   `DefaultTargetsWindows` (with Windows-specific paths like `~/AppData/Roaming/...` or `~/.tool/skills/`)
     *   `DefaultTargetsUnix` (with Unix/macOS-specific paths like `~/.tool/skills/`)
 3.  Format the file (`go fmt ./internal/models/...`).
 4.  Run the docs extraction script in the repository root to automatically regenerate the documentation table:
     ```bash
-    go run .github/scripts/extract_targets.go  # or the scratch script path
+    go run .github/scripts/extract_targets.go
     ```
 5.  Commit the changes and open a pull request!
 

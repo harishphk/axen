@@ -5,7 +5,7 @@ description: How to install Axen on your machine.
 
 ## Prerequisites
 
-- **Go 1.22+** (if compiling from source or using `go install`)
+- **Go 1.26+** (if compiling from source or using `go install`)
 
 ## Quick Installation
 

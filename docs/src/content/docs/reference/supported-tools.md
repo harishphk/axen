@@ -1,6 +1,6 @@
 ---
 title: Supported AI Tools & Targets
-description: List of the 60+ pre-configured AI Agent targets supported natively by Axen.
+description: List of the 50+ pre-configured AI Agent targets supported natively by Axen.
 ---
 
 Axen comes with built-in configurations for over **50+ AI agent development environments** and tools. It automatically detects your operating system and resolves the paths to install skills where they belong.
@@ -66,6 +66,6 @@ Below is the complete list of natively supported targets, along with their defau
 
 ## Overriding Default Paths & Adding Custom Targets
 
-If you need to install skills to a different path for a specific target, or want to add a tool that isn't listed here yet, you can configure them in your global configuration file (`~/.config/axen/config.json` or `axen-config.json` depending on configuration).
+If you need to install skills to a different path for a specific target, or want to add a tool that isn't listed here yet, you can configure them in your global configuration file (`~/.axen/config.json`).
 
 See the [Configuration Guide](/guides/configuration) for detailed instructions on configuring custom targets.

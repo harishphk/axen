@@ -3,11 +3,14 @@ package core
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/harishphk/axen/internal/models"
+	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/sources"
 	"github.com/harishphk/axen/internal/utils"
 )
@@ -189,6 +192,10 @@ func (e *DefaultEngine) Install(ctx context.Context, spec InstallSpec) (*Reconci
 	if err != nil {
 		return nil, err
 	}
+	return e.installWithLockfile(ctx, lockfile, spec)
+}
+
+func (e *DefaultEngine) installWithLockfile(ctx context.Context, lockfile *models.Lockfile, spec InstallSpec) (*ReconcileResult, error) {
 
 	sourceURL := spec.SourceURL
 	if sourceURL == "" {
@@ -214,9 +221,9 @@ func (e *DefaultEngine) Install(ctx context.Context, spec InstallSpec) (*Reconci
 	}
 
 	currentIntent := GetIntent(lockfile, spec.NamespaceName)
-	addBundles := copyStrings(spec.AddBundles)
-	addSkills := copyStrings(spec.AddSkills)
-	skillScope := copyStrings(spec.SkillScope)
+	addBundles := slices.Clone(spec.AddBundles)
+	addSkills := slices.Clone(spec.AddSkills)
+	skillScope := slices.Clone(spec.SkillScope)
 
 	// Auto-detect default bundle if no explicit bundles, skills, or syncAll declared (and not in update mode)
 	if !spec.UpdateMode && len(addBundles) == 0 && len(addSkills) == 0 && !spec.SyncAll && !spec.SkipAutoDetect && manifest != nil {
@@ -290,8 +297,8 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 		return nil, utils.NewAxenError("namespace not found", "INVALID_NAMESPACE")
 	}
 
-	skillsToRemove := copyStrings(spec.RemoveSkills)
-	bundlesToRemove := copyStrings(spec.RemoveBundles)
+	skillsToRemove := slices.Clone(spec.RemoveSkills)
+	bundlesToRemove := slices.Clone(spec.RemoveBundles)
 
 	if spec.RemoveAll {
 		skillsToRemove = nil
@@ -299,7 +306,7 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 			skillsToRemove = append(skillsToRemove, s)
 		}
 		sort.Strings(skillsToRemove)
-		bundlesToRemove = copyStrings(nsEntry.Bundles)
+		bundlesToRemove = slices.Clone(nsEntry.Bundles)
 	}
 
 	var fetchResult *sources.FetchResult
@@ -308,6 +315,9 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 		var fetchErr error
 		fetchResult, manifest, fetchErr = FetchAndResolve(ctx, nsEntry.Source, spec.NamespaceName)
 		if fetchErr != nil {
+			if nsEntry.SyncAll || len(nsEntry.Bundles) > 0 || len(bundlesToRemove) > 0 {
+				return nil, fmt.Errorf("cannot safely remove skills from %q without fetching its manifest: %w", spec.NamespaceName, fetchErr)
+			}
 			utils.Debug("FetchAndResolve failed during remove: %v; proceeding with lockfile state", fetchErr)
 		}
 	}
@@ -432,6 +442,16 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 					return nil, err
 				}
 
+				if ns.Type == string(sources.SourceTypeGit) && models.ValidateNamespaceName(spec.NamespaceName) == nil {
+					sourcesDir := filepath.Clean(resolvers.GetSourcesDir())
+					cachedDir := filepath.Clean(filepath.Join(sourcesDir, spec.NamespaceName))
+					if strings.HasPrefix(cachedDir, sourcesDir+string(filepath.Separator)) && cachedDir != sourcesDir {
+						if err := utils.RemoveDir(cachedDir); err != nil {
+							utils.Warn("Failed to remove cached source %s: %v", cachedDir, err)
+						}
+					}
+				}
+
 				cache, _ := ReadSourcesIndex()
 				if cache != nil {
 					delete(cache.Namespaces, spec.NamespaceName)
@@ -473,11 +493,6 @@ func (e *DefaultEngine) Update(ctx context.Context, spec UpdateSpec) (*UpdateRes
 	result := &UpdateResult{}
 
 	for _, nsName := range toUpdate {
-		// Re-read fresh lockfile state on each iteration
-		currentLockfile, readErr := ReadLockfile()
-		if readErr == nil && currentLockfile != nil {
-			lockfile = currentLockfile
-		}
 		nsEntry := lockfile.Namespaces[nsName]
 
 		if spec.OnUpdateStart != nil {
@@ -527,7 +542,11 @@ func (e *DefaultEngine) Update(ctx context.Context, spec UpdateSpec) (*UpdateRes
 			ConflictResolver: spec.ConflictResolver,
 		}
 
-		res, err := e.Install(ctx, installSpec)
+		freshLockfile, readErr := ReadLockfile()
+		if readErr == nil && freshLockfile != nil {
+			lockfile = freshLockfile
+		}
+		res, err := e.installWithLockfile(ctx, lockfile, installSpec)
 		if err != nil {
 			if spec.OnUpdateDone != nil {
 				spec.OnUpdateDone(nsName, err)
@@ -661,16 +680,16 @@ func GetIntent(lockfile *models.Lockfile, namespace string) Intent {
 // This is a pure function — no side effects.
 func MergeIntent(current Intent, action IntentAction) Intent {
 	result := Intent{
-		Bundles:        copyStrings(current.Bundles),
-		ExplicitSkills: copyStrings(current.ExplicitSkills),
-		Excluded:       copyStrings(current.Excluded),
-		Targets:        copyStrings(current.Targets),
+		Bundles:        slices.Clone(current.Bundles),
+		ExplicitSkills: slices.Clone(current.ExplicitSkills),
+		Excluded:       slices.Clone(current.Excluded),
+		Targets:        slices.Clone(current.Targets),
 		SyncAll:        current.SyncAll,
 	}
 
 	// Add bundles (deduplicated)
 	for _, b := range action.AddBundles {
-		if !containsStr(result.Bundles, b) {
+		if !slices.Contains(result.Bundles, b) {
 			result.Bundles = append(result.Bundles, b)
 		}
 	}
@@ -680,19 +699,19 @@ func MergeIntent(current Intent, action IntentAction) Intent {
 
 	// Add explicit skills (deduplicated)
 	for _, s := range action.AddSkills {
-		if !containsStr(result.ExplicitSkills, s) {
+		if !slices.Contains(result.ExplicitSkills, s) {
 			result.ExplicitSkills = append(result.ExplicitSkills, s)
 		}
-		// Installing a skill removes it from the excluded list
-		result.Excluded = removeStrs(result.Excluded, []string{s})
 	}
+	// Installing skills removes them from the excluded list
+	result.Excluded = removeStrs(result.Excluded, action.AddSkills)
 
 	// Remove explicit skills
 	result.ExplicitSkills = removeStrs(result.ExplicitSkills, action.RemoveSkills)
 
 	// Add to excluded list
 	for _, e := range action.AddExcluded {
-		if !containsStr(result.Excluded, e) {
+		if !slices.Contains(result.Excluded, e) {
 			result.Excluded = append(result.Excluded, e)
 		}
 	}
@@ -876,21 +895,24 @@ func Reconcile(
 			oldInfo := currentInstalled[skillName]
 			targets := oldInfo.Targets
 			if len(targets) == 0 {
-				targets = intent.Targets
+				targets = nsEntry.Targets
 			}
-			removed, err := UninstallSkillFromTargets(skillName, targets, opts.DryRun)
+			if len(targets) == 0 {
+				targets = resolvers.GetDetectedTargets()
+			}
+			removed, err := UninstallSkillFromTargetsWithOverride(skillName, oldInfo.PathOverride, targets, opts.DryRun)
 			if err != nil {
+				utils.Warn("Failed to prune skill %s: %v", skillName, err)
 				continue
 			}
-			if len(removed) > 0 {
-				pruneResults = append(pruneResults, PrunedSkill{SkillName: skillName, Removed: removed})
-			}
+			pruneResults = append(pruneResults, PrunedSkill{SkillName: skillName, Removed: removed})
 		}
 	}
 
 	// Phase 6: Persist
 	if !opts.DryRun {
-		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled); err != nil {
+		isScopedTargetRun := len(opts.TargetScope) > 0 && !opts.UpdateMode
+		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled, isScopedTargetRun); err != nil {
 			return nil, fmt.Errorf("failed to persist lockfile: %w", err)
 		}
 		updateSourcesCache(namespace, manifest)
@@ -900,11 +922,11 @@ func Reconcile(
 	result := &ReconcileResult{Plan: plan}
 	for _, r := range installResults {
 		switch r.Status {
-		case "installed":
+		case InstallStatusInstalled:
 			result.Installed = append(result.Installed, r)
-		case "skipped":
+		case InstallStatusSkipped:
 			result.Skipped = append(result.Skipped, r)
-		case "conflict", "untracked_conflict":
+		case InstallStatusConflict, InstallStatusUntrackedConflict:
 			result.Conflicts = append(result.Conflicts, r)
 		}
 	}
@@ -928,6 +950,7 @@ func persistState(
 	installResults []InstallResult,
 	pruneResults []PrunedSkill,
 	oldInstalled map[string]models.LockfileSkill,
+	isScopedTargetRun bool,
 ) error {
 	newInstalled := make(map[string]models.LockfileSkill)
 
@@ -948,7 +971,7 @@ func persistState(
 	sort.Strings(defaultTargets)
 
 	for _, r := range installResults {
-		if r.Status != "installed" {
+		if r.Status != InstallStatusInstalled {
 			continue
 		}
 
@@ -956,7 +979,7 @@ func persistState(
 		for _, d := range r.Destinations {
 			skillTargets = append(skillTargets, d.Target)
 		}
-		// Preserve any skipped destinations that were already installed
+		// Preserve existing targets on scoped target runs, or skipped destinations already installed
 		if oldSkill, ok := oldInstalled[r.SkillName]; ok {
 			oldTgs := oldSkill.Targets
 			if len(oldTgs) == 0 {
@@ -966,20 +989,36 @@ func persistState(
 			for _, ot := range oldTgs {
 				oldMap[ot] = true
 			}
-			for _, d := range r.SkippedDestinations {
-				if oldMap[d.Target] {
-					skillTargets = append(skillTargets, d.Target)
+			seen := make(map[string]bool, len(skillTargets))
+			for _, st := range skillTargets {
+				seen[st] = true
+			}
+			if isScopedTargetRun {
+				for _, ot := range oldTgs {
+					if !seen[ot] {
+						skillTargets = append(skillTargets, ot)
+						seen[ot] = true
+					}
+				}
+			} else {
+				for _, d := range r.SkippedDestinations {
+					if oldMap[d.Target] && !seen[d.Target] {
+						skillTargets = append(skillTargets, d.Target)
+						seen[d.Target] = true
+					}
 				}
 			}
 		}
 		sort.Strings(skillTargets)
 
-		isOverride := strings.Join(skillTargets, ",") != strings.Join(defaultTargets, ",")
+		isOverride := !slices.Equal(skillTargets, defaultTargets)
 
 		skillVersion := ""
+		skillPathOverride := ""
 		if manifest != nil {
 			if se, ok := manifest.Skills[r.SkillName]; ok {
 				skillVersion = se.Version
+				skillPathOverride = se.PathOverride
 			}
 		}
 
@@ -989,6 +1028,9 @@ func persistState(
 		}
 		if skillVersion != "" {
 			ls.Version = skillVersion
+		}
+		if skillPathOverride != "" {
+			ls.PathOverride = skillPathOverride
 		}
 
 		newInstalled[r.SkillName] = ls
@@ -1046,42 +1088,14 @@ func persistState(
 
 // updateSourcesCache refreshes the sources.json cache from the manifest.
 func updateSourcesCache(namespace string, manifest *models.Manifest) {
-	if manifest == nil {
-		return
+	if err := upsertSourcesCache(namespace, manifest); err != nil {
+		utils.Warn("Failed to update sources cache for %s: %v", namespace, err)
 	}
-	cache, _ := ReadSourcesIndex()
-	if cache == nil {
-		cache = models.NewSourcesCache()
-	}
-	cacheNs := models.CacheNamespace{Available: make(map[string]models.AvailableSkill)}
-	for skillName, entry := range manifest.Skills {
-		cacheNs.Available[skillName] = models.AvailableSkill{Path: entry.Path, Version: entry.Version}
-	}
-	cache.Namespaces[namespace] = cacheNs
-	_ = WriteSourcesIndex(cache)
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-func copyStrings(s []string) []string {
-	if s == nil {
-		return nil
-	}
-	c := make([]string, len(s))
-	copy(c, s)
-	return c
-}
-
-func containsStr(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
-}
 
 func removeStrs(slice []string, toRemove []string) []string {
 	if len(toRemove) == 0 {

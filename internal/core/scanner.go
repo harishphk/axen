@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/utils"
 	"os"
@@ -17,18 +18,23 @@ type ScannedSkill struct {
 	Body         string
 }
 
+const maxSkillMdSize = 4 << 20 // 4 MiB
+
 func ParseSkillMd(skillDir string) (models.Frontmatter, string, error) {
-	possibleNames := []string{"SKILL.md", "skill.md", "Skill.md"}
 	var filePath string
 	var fileContent string
 
-	for _, name := range possibleNames {
-		candidate := filepath.Join(skillDir, name)
-		data, err := os.ReadFile(candidate)
-		if err == nil {
-			filePath = candidate
-			fileContent = string(data)
-			break
+	if entries, err := os.ReadDir(skillDir); err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.EqualFold(entry.Name(), "SKILL.md") {
+				candidate := filepath.Join(skillDir, entry.Name())
+				data, err := utils.ReadFileLimitedRegular(candidate, maxSkillMdSize)
+				if err == nil {
+					filePath = candidate
+					fileContent = string(data)
+					break
+				}
+			}
 		}
 	}
 
@@ -75,7 +81,8 @@ func ScanSkills(rootDir string) ([]ScannedSkill, error) {
 	for _, dir := range skillDirs {
 		frontmatter, body, err := ParseSkillMd(dir)
 		if err != nil {
-			if _, ok := err.(*utils.AxenError); ok {
+			var axErr *utils.AxenError
+			if errors.As(err, &axErr) {
 				utils.Warn("Skipping invalid skill: %s", err.Error())
 				errorsCount++
 				continue

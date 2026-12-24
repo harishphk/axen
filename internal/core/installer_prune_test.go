@@ -95,12 +95,12 @@ func TestPruneSkills_PreservesNonInstalledStatus(t *testing.T) {
 	_ = WriteConfig(config)
 	resolvers.ResetTargetPathCache()
 
-	statuses := []string{"conflict", "skipped", "untracked_conflict"}
+	statuses := []InstallStatus{InstallStatusConflict, InstallStatusSkipped, InstallStatusUntrackedConflict}
 	for _, st := range statuses {
-		skillName := "skill-" + st
+		skillName := "skill-" + string(st)
 		skillDir := filepath.Join(targetDest, skillName)
 		_ = os.MkdirAll(skillDir, 0755)
-		_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# "+st), 0644)
+		_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# "+string(st)), 0644)
 
 		oldState := map[string]models.LockfileSkill{
 			skillName: {Targets: []string{"test-target"}},
@@ -174,5 +174,28 @@ func TestPruneSkills_PreservesSkippedDestinations(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(skillDir2, "SKILL.md")); os.IsNotExist(err) {
 		t.Fatalf("target2 skill was deleted from disk!")
+	}
+}
+
+func TestPruneSkills_RecordsMissingOnDisk(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	targetDest := filepath.Join(tempHome, "target1")
+	_ = os.MkdirAll(targetDest, 0755)
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"target1": targetDest}})
+	resolvers.ResetTargetPathCache()
+
+	oldState := map[string]models.LockfileSkill{
+		"ghost-skill": {Targets: []string{"target1"}},
+	}
+
+	prunes, err := PruneSkills(oldState, nil, []string{"target1"}, false, nil)
+	if err != nil {
+		t.Fatalf("PruneSkills failed: %v", err)
+	}
+	if len(prunes) != 1 || prunes[0].SkillName != "ghost-skill" {
+		t.Fatalf("expected ghost-skill to be recorded as pruned even when missing on disk, got %v", prunes)
 	}
 }

@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 func EnsureDir(dirPath string) error {
 	err := os.MkdirAll(dirPath, 0755)
 	if err != nil {
-		return NewFileSystemError("Failed to create directory", dirPath)
+		return WrapFileSystemError("Failed to create directory", dirPath, err)
 	}
 	return nil
 }
@@ -21,11 +22,16 @@ func CopyDir(src, dest string) error {
 	if err := EnsureDir(filepath.Dir(dest)); err != nil {
 		return err
 	}
-	return filepath.Walk(src, func(path string, info fs.FileInfo, err error) error {
+	cleanSrc := filepath.Clean(src)
+	realSrc, err := filepath.EvalSymlinks(cleanSrc)
+	if err != nil {
+		realSrc = cleanSrc
+	}
+	return filepath.Walk(cleanSrc, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		relPath, err := filepath.Rel(src, path)
+		relPath, err := filepath.Rel(cleanSrc, path)
 		if err != nil {
 			return err
 		}
@@ -40,33 +46,58 @@ func CopyDir(src, dest string) error {
 			if err != nil {
 				return err
 			}
-			// Security: resolve the symlink to an absolute path and ensure it
-			// stays within the source directory. This prevents a malicious skill
-			// repo from escaping its sandbox via a symlink (e.g. "evil" -> /etc/passwd).
+			// Security: resolve symlinks strictly (including chained symlinks)
+			// and ensure the final target remains strictly inside the source directory.
 			resolvedTarget := target
 			if !filepath.IsAbs(target) {
 				resolvedTarget = filepath.Join(filepath.Dir(path), target)
 			}
 			resolvedTarget = filepath.Clean(resolvedTarget)
-			cleanSrc := filepath.Clean(src)
-			if !strings.HasPrefix(resolvedTarget, cleanSrc+string(filepath.Separator)) && resolvedTarget != cleanSrc {
+			if !strings.HasPrefix(resolvedTarget, cleanSrc+string(filepath.Separator)) {
 				return fmt.Errorf("symlink %q escapes skill directory (target: %q): skipping for safety", path, target)
+			}
+			if evalTarget, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+				if !strings.HasPrefix(evalTarget, realSrc+string(filepath.Separator)) && evalTarget != realSrc {
+					return fmt.Errorf("symlink %q escapes skill directory via symlink chain (target: %q): skipping for safety", path, target)
+				}
+			} else {
+				// Dangling symlink: resolve its parent directory to detect chained directory escapes
+				parentDir := filepath.Dir(resolvedTarget)
+				if evalParent, parentErr := filepath.EvalSymlinks(parentDir); parentErr == nil {
+					if !strings.HasPrefix(evalParent, realSrc+string(filepath.Separator)) && evalParent != realSrc {
+						return fmt.Errorf("symlink %q escapes skill directory via parent symlink (target: %q): skipping for safety", path, target)
+					}
+				}
 			}
 			return os.Symlink(target, destPath)
 		}
 
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(destPath, data, info.Mode())
+		return copyFile(path, destPath, info.Mode())
 	})
+}
+
+func copyFile(src, dest string, mode fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 func RemoveDir(dirPath string) error {
 	if PathExists(dirPath) {
 		if err := os.RemoveAll(dirPath); err != nil {
-			return NewFileSystemError("Failed to remove", dirPath)
+			return WrapFileSystemError("Failed to remove", dirPath, err)
 		}
 	}
 	return nil
@@ -77,15 +108,40 @@ func PathExists(p string) bool {
 	return err == nil
 }
 
+// ReadFileLimitedRegular rejects symlinks/special files via Lstat and reads at most maxBytes.
+func ReadFileLimitedRegular(filePath string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(filePath)
+	if err != nil {
+		return nil, WrapFileSystemError("Failed to stat file", filePath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, WrapFileSystemError("Refusing to read non-regular file (symlink or special file)", filePath, os.ErrInvalid)
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, WrapFileSystemError("Failed to open file", filePath, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, WrapFileSystemError("Failed to read file", filePath, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, NewFileSystemError(fmt.Sprintf("File exceeds maximum allowed size (%d bytes)", maxBytes), filePath)
+	}
+	return data, nil
+}
+
 func ReadJson[T any](filePath string) (T, error) {
 	var result T
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		return result, NewFileSystemError("Failed to read JSON", filePath)
+		return result, WrapFileSystemError("Failed to read JSON", filePath, err)
 	}
 	err = json.Unmarshal(data, &result)
 	if err != nil {
-		return result, NewFileSystemError("Failed to parse JSON", filePath)
+		return result, WrapFileSystemError("Failed to parse JSON", filePath, err)
 	}
 	return result, nil
 }

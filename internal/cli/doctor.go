@@ -1,13 +1,15 @@
 package cli
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
 	"github.com/harishphk/axen/internal/core"
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/utils"
-	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
@@ -46,7 +48,10 @@ func checkMissingSkills(lockfile *models.Lockfile, allTargets []string) []missin
 					continue
 				}
 
-				skillPath := filepath.Join(*targetPath, skillName)
+				skillPath, err := core.ResolveSkillDestination(*targetPath, skillName, skillInfo.PathOverride)
+				if err != nil {
+					continue
+				}
 				if utils.PathExists(*targetPath) && !utils.PathExists(skillPath) {
 					missing = append(missing, missingSkill{Skill: skillName, Target: target, Path: skillPath})
 				}
@@ -57,10 +62,28 @@ func checkMissingSkills(lockfile *models.Lockfile, allTargets []string) []missin
 }
 
 func checkOrphanSkills(lockfile *models.Lockfile, allTargets []string) []orphanSkill {
-	trackedSkills := make(map[string]bool)
+	trackedPaths := make(map[string]bool)
 	for _, nsEntry := range lockfile.Namespaces {
-		for skill := range nsEntry.Skills.Installed {
-			trackedSkills[skill] = true
+		nsTargets := nsEntry.Targets
+		if len(nsTargets) == 0 {
+			nsTargets = allTargets
+		}
+		for skillName, skillInfo := range nsEntry.Skills.Installed {
+			skillTargets := skillInfo.Targets
+			if len(skillTargets) == 0 {
+				skillTargets = nsTargets
+			}
+			for _, target := range skillTargets {
+				targetPath := resolvers.ResolveTargetPath(target)
+				if targetPath == nil {
+					continue
+				}
+				skillPath, err := core.ResolveSkillDestination(*targetPath, skillName, skillInfo.PathOverride)
+				if err != nil {
+					continue
+				}
+				trackedPaths[target+":"+filepath.Clean(skillPath)] = true
+			}
 		}
 	}
 
@@ -78,12 +101,21 @@ func checkOrphanSkills(lockfile *models.Lockfile, allTargets []string) []orphanS
 		}
 
 		for _, entry := range entries {
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") && !trackedSkills[entry.Name()] {
-				skillMdPath := filepath.Join(*targetPath, entry.Name(), "SKILL.md")
-				skillMdPathLower := filepath.Join(*targetPath, entry.Name(), "skill.md")
-
-				if utils.PathExists(skillMdPath) || utils.PathExists(skillMdPathLower) {
-					orphans = append(orphans, orphanSkill{Skill: entry.Name(), Target: target, Path: filepath.Join(*targetPath, entry.Name())})
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			fullPath := filepath.Clean(filepath.Join(*targetPath, entry.Name()))
+			if trackedPaths[target+":"+fullPath] {
+				continue
+			}
+			subEntries, err := os.ReadDir(fullPath)
+			if err != nil {
+				continue
+			}
+			for _, sub := range subEntries {
+				if !sub.IsDir() && strings.EqualFold(sub.Name(), "SKILL.md") {
+					orphans = append(orphans, orphanSkill{Skill: entry.Name(), Target: target, Path: fullPath})
+					break
 				}
 			}
 		}
@@ -141,10 +173,9 @@ func NewCmdDoctor(deps *Dependencies) *cobra.Command {
 			pterm.Printf("\n%s namespace(s), %s skill(s) tracked\n", pterm.Bold.Sprintf("%d", totalNamespaces), pterm.Bold.Sprintf("%d", totalSkills))
 
 			if issues > 0 {
-				pterm.Printf("\n%s\n", pterm.Red(pterm.Sprintf("%d issue(s) found.", issues)))
-			} else {
-				pterm.Println("\n" + pterm.Green("✓ Everything looks good!"))
+				return fmt.Errorf("%d issue(s) found", issues)
 			}
+			pterm.Println("\n" + pterm.Green("✓ Everything looks good!"))
 			return nil
 		},
 	}

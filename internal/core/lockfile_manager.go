@@ -7,16 +7,13 @@ import (
 )
 
 func ReadLockfile() (*models.Lockfile, error) {
-	lockfilePath := resolvers.GetLockfilePath()
-
-	if !utils.PathExists(lockfilePath) {
-		return models.NewLockfile(), nil
-	}
-
-	lockfile, err := utils.ReadJson[models.Lockfile](lockfilePath)
+	lockfile, err := loadStateOrDefault(
+		resolvers.GetLockfilePath(),
+		func() models.Lockfile { return *models.NewLockfile() },
+		"Lockfile is corrupted, starting fresh",
+	)
 	if err != nil {
-		utils.Warn("Lockfile is corrupted, starting fresh")
-		return models.NewLockfile(), nil
+		return nil, err
 	}
 
 	// Initialize Namespaces if it was null in JSON
@@ -24,8 +21,23 @@ func ReadLockfile() (*models.Lockfile, error) {
 		lockfile.Namespaces = make(map[string]models.NamespaceEntry)
 	}
 
-	// Initialize nested maps and migrate old lockfiles for each namespace
+	if lockfile.AxenVersion != "1" {
+		utils.Warn("Lockfile version %q is unsupported, starting fresh", lockfile.AxenVersion)
+		return models.NewLockfile(), nil
+	}
+
+	// Validate each namespace individually so one bad entry doesn't wipe all state
 	for name, entry := range lockfile.Namespaces {
+		if err := models.ValidateNamespaceName(name); err != nil {
+			utils.Warn("Skipping invalid lockfile namespace %q: %s", name, err.Error())
+			delete(lockfile.Namespaces, name)
+			continue
+		}
+		if entry.Type != "git" && entry.Type != "local" || entry.Source == "" {
+			utils.Warn("Skipping invalid lockfile entry %q (type=%q, source=%q)", name, entry.Type, entry.Source)
+			delete(lockfile.Namespaces, name)
+			continue
+		}
 		if entry.Skills.Installed == nil {
 			entry.Skills.Installed = make(map[string]models.LockfileSkill)
 		}
@@ -41,11 +53,6 @@ func ReadLockfile() (*models.Lockfile, error) {
 		}
 
 		lockfile.Namespaces[name] = entry
-	}
-
-	if err := models.ValidateLockfile(&lockfile); err != nil {
-		utils.Warn("Lockfile validation failed (%s), starting fresh", err.Error())
-		return models.NewLockfile(), nil
 	}
 
 	return &lockfile, nil

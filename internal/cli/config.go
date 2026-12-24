@@ -30,25 +30,34 @@ func NewCmdConfig(deps *Dependencies) *cobra.Command {
 				return err
 			}
 
-			option, _ := pterm.DefaultInteractiveSelect.
-				WithOptions([]string{
-					fmt.Sprintf("Check for CLI Updates (Current: %t)", config.CheckForUpdates),
-					fmt.Sprintf("Default Update Policy (Current: %s)", config.DefaultUpdatePolicy),
-				}).
-				Show("Select a configuration option")
+			optUpdates := fmt.Sprintf("Check for CLI Updates (Current: %t)", config.CheckForUpdates)
+			optPolicy := fmt.Sprintf("Default Update Policy (Current: %s)", config.DefaultUpdatePolicy)
 
-			if option == fmt.Sprintf("Check for CLI Updates (Current: %t)", config.CheckForUpdates) {
-				result, _ := pterm.DefaultInteractiveConfirm.
-					WithDefaultValue(config.CheckForUpdates).
-					Show("Check for updates automatically?")
+			option, err := deps.Prompter.Select("Select a configuration option", []string{optUpdates, optPolicy})
+			if err != nil {
+				return err
+			}
+
+			switch option {
+			case optUpdates:
+				result, err := deps.Prompter.InteractiveConfirm(
+					"Check for updates automatically?",
+					*pterm.DefaultInteractiveConfirm.WithDefaultValue(config.CheckForUpdates),
+				)
+				if err != nil {
+					return err
+				}
 				config.CheckForUpdates = result
-			} else if option == fmt.Sprintf("Default Update Policy (Current: %s)", config.DefaultUpdatePolicy) {
-				result, _ := pterm.DefaultInteractiveSelect.
-					WithOptions(models.ValidUpdatePolicies).
-					WithDefaultOption(config.DefaultUpdatePolicy).
-					Show("Select default update policy")
+			case optPolicy:
+				result, err := deps.Prompter.Select("Select default update policy", models.ValidUpdatePolicies)
+				if err != nil {
+					return err
+				}
+				if !models.IsValidUpdatePolicy(result) {
+					return fmt.Errorf("invalid update policy: %s", result)
+				}
 				config.DefaultUpdatePolicy = result
-			} else {
+			default:
 				return nil
 			}
 

@@ -30,7 +30,7 @@ func main() {
 	}
 
 	linkHandler := func(name string) string {
-		return name
+		return "/commands/" + strings.TrimSuffix(name, ".md") + "/"
 	}
 
 	err = doc.GenMarkdownTreeCustom(rootCmd, outDir, prepender, linkHandler)

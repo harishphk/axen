@@ -1,7 +1,7 @@
 package utils
 
 import (
-	"fmt"
+	"os"
 
 	"github.com/pterm/pterm"
 )
@@ -19,24 +19,16 @@ func Warn(msg string, args ...any) {
 }
 
 func Error(msg string, args ...any) {
-	pterm.Error.Printf(msg+"\n", args...)
+	errPrinter := pterm.Error.WithWriter(os.Stderr)
+	info, err := os.Stderr.Stat()
+	if os.Getenv("NO_COLOR") != "" || err != nil || (info.Mode()&os.ModeCharDevice) == 0 {
+		errPrinter = errPrinter.WithMessageStyle(pterm.NewStyle()).WithPrefix(pterm.Prefix{Text: " ERROR ", Style: pterm.NewStyle()})
+	}
+	errPrinter.Printf(msg+"\n", args...)
 }
 
 func Debug(msg string, args ...any) {
 	pterm.Debug.Printf(msg+"\n", args...)
-}
-
-func Box(msg string, args ...any) {
-	formatted := fmt.Sprintf(msg, args...)
-	pterm.DefaultBox.Println(formatted)
-}
-
-func Fatal(err error) {
-	if axErr, ok := err.(*AxenError); ok {
-		pterm.Error.Printf("%s: %s\n", axErr.Code, axErr.Message)
-	} else {
-		pterm.Error.Println(err.Error())
-	}
 }
 
 var StartSpinner = func(text string) (*pterm.SpinnerPrinter, error) {

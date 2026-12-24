@@ -8,6 +8,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func shouldSkipUpdateHooks(cmd *cobra.Command) bool {
+	name := cmd.Name()
+	cmdPath := cmd.CommandPath()
+	return name == "_internal_check_updates" ||
+		name == "config" ||
+		strings.HasPrefix(cmdPath, "axen config") ||
+		name == "completion" ||
+		strings.HasPrefix(cmdPath, "axen completion") ||
+		name == "help" ||
+		name == "__complete" ||
+		name == "__completeNoDesc"
+}
+
 func NewRootCmd(deps *Dependencies) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "axen",
@@ -20,26 +33,31 @@ func NewRootCmd(deps *Dependencies) *cobra.Command {
 			if verbose {
 				pterm.EnableDebugMessages()
 			}
-			
-			cmdPath := cmd.CommandPath()
-			// Only display update notifications for public-facing commands, not internal or config ones
-			if cmd.Name() != "_internal_check_updates" && cmd.Name() != "config" && !strings.HasPrefix(cmdPath, "axen config") {
-				core.CheckAndNotifyUpdates()
+			noColor, _ := cmd.Flags().GetBool("no-color")
+			if noColor {
+				pterm.DisableColor()
 			}
+
+			if shouldSkipUpdateHooks(cmd) {
+				return
+			}
+			core.CheckAndNotifyUpdates()
 		},
 		PersistentPostRun: func(cmd *cobra.Command, args []string) {
+			if shouldSkipUpdateHooks(cmd) {
+				return
+			}
 			cmdPath := cmd.CommandPath()
 			// Only trigger background auto-updates after the foreground command completes and releases locks
-			// Don't trigger if the user ran internal, config, update, remove, upgrade, or install commands
-			if cmd.Name() != "_internal_check_updates" && cmd.Name() != "config" && !strings.HasPrefix(cmdPath, "axen config") {
-				if !strings.HasPrefix(cmdPath, "axen update") && !strings.HasPrefix(cmdPath, "axen remove") && !strings.HasPrefix(cmdPath, "axen upgrade") && !strings.HasPrefix(cmdPath, "axen install") {
-					core.TriggerOpportunisticUpdates(cmd.Context())
-				}
+			// Don't trigger if the user ran update, remove, upgrade, or install commands
+			if !strings.HasPrefix(cmdPath, "axen update") && !strings.HasPrefix(cmdPath, "axen remove") && !strings.HasPrefix(cmdPath, "axen upgrade") && !strings.HasPrefix(cmdPath, "axen install") {
+				core.TriggerOpportunisticUpdates(cmd.Context())
 			}
 		},
 	}
 
 	cmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose/debug logging")
+	cmd.PersistentFlags().Bool("no-color", false, "Disable colored output")
 
 	cobra.AddTemplateFunc("StyleHeading", pterm.Cyan)
 	cobra.AddTemplateFunc("StyleCommand", pterm.Green)
@@ -87,13 +105,7 @@ Use "{{StyleCommand .CommandPath}} [command] --help" for more information about 
 		Use:    "_internal_check_updates",
 		Hidden: true,
 		Run: func(cmd *cobra.Command, args []string) {
-			lock, err := TryAcquireProcessLock()
-			if err != nil {
-				return
-			}
-			defer lock.Unlock()
-
-			core.PerformBackgroundUpdateChecks()
+			core.PerformBackgroundUpdateChecks(cmd.Context(), TryAcquireProcessLock)
 		},
 	}
 	cmd.AddCommand(internalCmd)

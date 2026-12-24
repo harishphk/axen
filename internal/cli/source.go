@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/harishphk/axen/internal/core"
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
+	"github.com/harishphk/axen/internal/sources"
 	"github.com/harishphk/axen/internal/utils"
 
 	"github.com/pterm/pterm"
@@ -34,8 +36,8 @@ func NewCmdSource(deps *Dependencies) *cobra.Command {
 			installFlag, _ := cmd.Flags().GetBool("install")
 			updatePolicy, _ := cmd.Flags().GetString("update-policy")
 			if !cmd.Flags().Changed("update-policy") {
-				cfg, _ := core.ReadConfig()
-				if cfg.DefaultUpdatePolicy != "" {
+				cfg, err := core.ReadConfig()
+				if err == nil && cfg != nil && cfg.DefaultUpdatePolicy != "" {
 					updatePolicy = cfg.DefaultUpdatePolicy
 				}
 			}
@@ -102,6 +104,43 @@ func runSourceAdd(ctx context.Context, deps *Dependencies, source string, instal
 	namespaceName := customName
 	if namespaceName == "" {
 		namespaceName = resolvers.DeriveNamespace(source)
+	}
+	if err := models.ValidateNamespaceName(namespaceName); err != nil {
+		return utils.NewSourceError(err.Error(), source)
+	}
+
+	if err := models.ValidateNamespaceName(namespaceName); err != nil {
+		return utils.NewSourceError(err.Error(), source)
+	}
+
+	// Reject cross-origin namespace collisions before touching the source cache.
+	lockfile, err := core.ReadLockfile()
+	if err != nil {
+		return err
+	}
+	if existing, exists := lockfile.Namespaces[namespaceName]; exists {
+		normalizedIncoming := source
+		if sources.IsGitHubShorthand(source) {
+			normalizedIncoming = "https://github.com/" + source + ".git"
+		}
+		if sources.DetectSourceType(normalizedIncoming) == sources.SourceTypeLocal {
+			if abs, absErr := filepath.Abs(normalizedIncoming); absErr == nil {
+				normalizedIncoming = abs
+			}
+		} else {
+			normalizedIncoming = sources.NormalizeGitURL(normalizedIncoming)
+		}
+		normalizedExisting := existing.Source
+		if existing.Type == string(sources.SourceTypeGit) {
+			normalizedExisting = sources.NormalizeGitURL(normalizedExisting)
+		} else if existing.Type == string(sources.SourceTypeLocal) {
+			if abs, absErr := filepath.Abs(normalizedExisting); absErr == nil {
+				normalizedExisting = abs
+			}
+		}
+		if normalizedExisting != normalizedIncoming {
+			return fmt.Errorf("namespace %q is already registered for a different source (%s); pass --name to choose a unique namespace", namespaceName, existing.Source)
+		}
 	}
 
 	var spinner *pterm.SpinnerPrinter

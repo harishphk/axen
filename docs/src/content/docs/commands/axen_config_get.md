@@ -20,10 +20,11 @@ axen config get <key> [flags]
 ### Options inherited from parent commands
 
 ```
-  -v, --verbose   Enable verbose/debug logging
+      --no-color   Disable colored output
+  -v, --verbose    Enable verbose/debug logging
 ```
 
 ### SEE ALSO
 
-* [axen config](axen_config.md)	 - Manage global axen configuration
+* [axen config](/commands/axen_config/)	 - Manage global axen configuration
 

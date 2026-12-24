@@ -2,8 +2,9 @@ package core
 
 import (
 	"context"
+	"io"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +28,11 @@ func TestIsNewerVersion(t *testing.T) {
 		{"", "v0.2.0", false},
 		{"", "", false},
 		{"v1.0.0-rc1", "v0.9.0", true},
+		{"1.0.0", "1.0.0-rc.1", true},
+		{"1.0.0-rc.1", "1.0.0", false},
+		{"1.0.0-rc.2", "1.0.0-rc.1", true},
+		{"1.0.0+build123", "1.0.0", false},
+		{"1.0.0", "1.0.0+build123", false},
 	}
 
 	for _, tc := range tests {
@@ -38,22 +44,20 @@ func TestIsNewerVersion(t *testing.T) {
 }
 
 func TestFetchLatestCliReleaseTag(t *testing.T) {
-	// Test standard API response
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tag_name": "v0.3.0"}`))
-	}))
-	defer server.Close()
+	defer SetReleaseTransportForTest(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"tag_name": "v0.3.0"}`)),
+			Request:    r,
+		}, nil
+	}))()
 
-	ctx := context.Background()
-
-	// Live GitHub fallback test (just verifies it doesn't crash)
-	tag, err := FetchLatestCliReleaseTag(ctx)
+	tag, err := FetchLatestCliReleaseTag(context.Background())
 	if err != nil {
-		t.Logf("FetchLatestCliReleaseTag returned error (possibly offline or rate-limited): %v", err)
-	} else if tag == "" {
-		t.Errorf("FetchLatestCliReleaseTag returned empty tag")
-	} else {
-		t.Logf("FetchLatestCliReleaseTag returned: %s", tag)
+		t.Fatalf("FetchLatestCliReleaseTag failed: %v", err)
+	}
+	if tag != "v0.3.0" {
+		t.Fatalf("FetchLatestCliReleaseTag = %q; want %q", tag, "v0.3.0")
 	}
 }

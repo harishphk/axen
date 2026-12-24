@@ -20,12 +20,13 @@ axen config [flags]
 ### Options inherited from parent commands
 
 ```
-  -v, --verbose   Enable verbose/debug logging
+      --no-color   Disable colored output
+  -v, --verbose    Enable verbose/debug logging
 ```
 
 ### SEE ALSO
 
-* [axen](axen.md)	 - Axen - A minimal skill manager for AI agents
-* [axen config get](axen_config_get.md)	 - Get a configuration value
-* [axen config set](axen_config_set.md)	 - Set a configuration value
+* [axen](/commands/axen/)	 - Axen - A minimal skill manager for AI agents
+* [axen config get](/commands/axen_config_get/)	 - Get a configuration value
+* [axen config set](/commands/axen_config_set/)	 - Set a configuration value
 
