@@ -39,7 +39,9 @@ func SetReleaseTransportForTest(rt http.RoundTripper) func() {
 func ReadUpdateCache() (*models.UpdateCache, error) {
 	cache, err := loadStateOrDefault(
 		resolvers.GetUpdateCachePath(),
-		func() models.UpdateCache { return models.UpdateCache{Namespaces: make(map[string]models.UpdateCacheEntry)} },
+		func() models.UpdateCache {
+			return models.UpdateCache{Namespaces: make(map[string]models.UpdateCacheEntry)}
+		},
 		"",
 	)
 	if err != nil {

@@ -1,8 +1,8 @@
 package sources
 
 import (
-	"github.com/harishphk/axen/internal/utils"
 	"context"
+	"github.com/harishphk/axen/internal/utils"
 	"path/filepath"
 	"strings"
 )
@@ -76,7 +76,7 @@ func IsGitHubShorthand(source string) bool {
 
 func FetchSource(ctx context.Context, source string, namespaceName string) (*FetchResult, error) {
 	originalSource := source
-	
+
 	cleanSource := strings.TrimSuffix(source, "/")
 	isShorthand := IsGitHubShorthand(cleanSource)
 	if isShorthand {

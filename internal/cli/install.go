@@ -166,6 +166,12 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 	var addSkills []string
 	syncAll := opts.AllSkills
 
+	for _, sName := range opts.SkillFilter {
+		if _, ok := manifest.Skills[sName]; !ok {
+			return fmt.Errorf("skill %q not found in manifest for %q", sName, namespaceName)
+		}
+	}
+
 	for _, bName := range opts.BundleFilter {
 		if _, ok := manifest.Bundles[bName]; !ok {
 			utils.Warn("Bundle \"%s\" not found in manifest, skipping", bName)

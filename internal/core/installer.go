@@ -179,6 +179,24 @@ func workerPoolSize(total int) int {
 	return n
 }
 
+func canonicalDestPath(destPath string) string {
+	clean := filepath.Clean(destPath)
+	var suffix []string
+	cur := clean
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, suffix...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		suffix = append([]string{filepath.Base(cur)}, suffix...)
+		cur = parent
+	}
+}
+
 func InstallSkills(
 	sourceDir string,
 	manifest *models.Manifest,
@@ -186,6 +204,20 @@ func InstallSkills(
 	namespaceName string,
 	options InstallOptions,
 ) ([]InstallResult, error) {
+	return InstallSkillsContext(context.Background(), sourceDir, manifest, lockfile, namespaceName, options)
+}
+
+func InstallSkillsContext(
+	ctx context.Context,
+	sourceDir string,
+	manifest *models.Manifest,
+	lockfile *models.Lockfile,
+	namespaceName string,
+	options InstallOptions,
+) ([]InstallResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var results []InstallResult
 	stagingDir := resolvers.GetStagingDir()
 
@@ -217,6 +249,10 @@ func InstallSkills(
 	}()
 
 	if !options.DryRun {
+		// Clear any stale files left behind by a prior crash before staging.
+		if utils.PathExists(stagingDir) {
+			_ = utils.RemoveDir(stagingDir)
+		}
 		_ = utils.EnsureDir(stagingDir)
 	}
 
@@ -427,11 +463,16 @@ func InstallSkills(
 			target := dest.Target
 			destPath := dest.Path
 
-			if prevSkill, exists := claimedDestPaths[destPath]; exists && prevSkill != skillName {
-				utils.Warn("Skill %q destination %q collides with %q, skipping target %s", skillName, destPath, prevSkill, target)
+			canonDest := canonicalDestPath(destPath)
+			if prevSkill, exists := claimedDestPaths[canonDest]; exists {
+				if prevSkill == skillName {
+					utils.Debug("Target %s resolves to same directory as another target for %q (%s), skipping duplicate", target, skillName, destPath)
+				} else {
+					utils.Warn("Skill %q destination %q collides with %q, skipping target %s", skillName, destPath, prevSkill, target)
+				}
 				continue
 			}
-			claimedDestPaths[destPath] = skillName
+			claimedDestPaths[canonDest] = skillName
 
 			key := skillName + ":" + target
 			if skipTargets[key] {
@@ -473,7 +514,10 @@ func InstallSkills(
 	if !options.DryRun {
 		// Phase A: Stage each unique skill once using a bounded worker pool with early cancel
 		if len(stageJobs) > 0 {
-			stageCtx, cancelStage := context.WithCancel(context.Background())
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("failed to copy to staging: %w", err)
+			}
+			stageCtx, cancelStage := context.WithCancel(ctx)
 			defer cancelStage()
 
 			workers := workerPoolSize(len(stageJobs))
@@ -488,7 +532,7 @@ func InstallSkills(
 						if stageCtx.Err() != nil {
 							return
 						}
-						if err := utils.CopyDir(job.srcDir, job.destDir); err != nil {
+						if err := utils.CopyDirWithContext(stageCtx, job.srcDir, job.destDir); err != nil {
 							stageErrs <- err
 							cancelStage()
 							return
@@ -503,6 +547,9 @@ func InstallSkills(
 			stageWg.Wait()
 			close(stageErrs)
 			for err := range stageErrs {
+				return nil, fmt.Errorf("failed to copy to staging: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("failed to copy to staging: %w", err)
 			}
 		}
@@ -539,7 +586,10 @@ func InstallSkills(
 		var firstErr error
 
 		if len(copyJobs) > 0 {
-			copyCtx, cancelCopy := context.WithCancel(context.Background())
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("failed to install skill: %w", err)
+			}
+			copyCtx, cancelCopy := context.WithCancel(ctx)
 			defer cancelCopy()
 
 			workers := workerPoolSize(len(copyJobs))
@@ -557,7 +607,7 @@ func InstallSkills(
 						}
 						backupPath := filepath.Join(stagingDir, "backup", job.dest.Target, job.skillName)
 						if utils.PathExists(job.dst) {
-							if err := utils.CopyDir(job.dst, backupPath); err != nil {
+							if err := utils.CopyDirWithContext(copyCtx, job.dst, backupPath); err != nil {
 								finalErrs <- fmt.Errorf("failed to back up %s: %w", job.dst, err)
 								cancelCopy()
 								return
@@ -583,7 +633,7 @@ func InstallSkills(
 							cancelCopy()
 							return
 						}
-						if err := utils.CopyDir(job.src, job.dst); err != nil {
+						if err := utils.CopyDirWithContext(copyCtx, job.src, job.dst); err != nil {
 							finalErrs <- err
 							cancelCopy()
 							return
@@ -602,6 +652,9 @@ func InstallSkills(
 			for err := range finalErrs {
 				firstErr = err
 				break
+			}
+			if firstErr == nil && ctx.Err() != nil {
+				firstErr = ctx.Err()
 			}
 		}
 

@@ -48,7 +48,7 @@ func GenerateManifest(name string, skills []ScannedSkill, defaultTargets []strin
 	}
 
 	for _, skill := range skills {
-		version := skill.Frontmatter.Metadata["version"]
+		version := skill.Frontmatter.MetadataString("version")
 		manifest.Skills[skill.Frontmatter.Name] = models.SkillEntry{
 			Path:    skill.RelativePath,
 			Version: version,
@@ -87,7 +87,7 @@ func MergeManifest(existing *models.Manifest, scanned []ScannedSkill) *models.Ma
 		name := skill.Frontmatter.Name
 		scannedNames[name] = true
 
-		version := skill.Frontmatter.Metadata["version"]
+		version := skill.Frontmatter.MetadataString("version")
 
 		if existingSkill, ok := merged.Skills[name]; ok {
 			if version == "" {

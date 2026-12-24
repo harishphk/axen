@@ -96,17 +96,17 @@ Below is the complete list of natively supported targets, along with their defau
 		if !exists {
 			name = strings.ToUpper(target[:1]) + target[1:]
 		}
-		
+
 		uPath, exists := unixMap[target]
 		if !exists {
 			uPath = "N/A"
 		}
-		
+
 		wPath, exists := winMap[target]
 		if !exists {
 			wPath = "N/A"
 		}
-		
+
 		markdown += fmt.Sprintf("| `%s` | **%s** | `%s` | `%s` |\n", target, name, uPath, wPath)
 	}
 
@@ -134,7 +134,7 @@ func parseMap(blockText string) map[string]string {
 	data := make(map[string]string)
 	lines := strings.Split(blockText, "\n")
 	re := regexp.MustCompile(`"([^"]+)":\s*"([^"]+)"`)
-	
+
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "//") {

@@ -1,10 +1,10 @@
 package core
 
 import (
+	"context"
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/sources"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -754,3 +754,78 @@ func TestInstallSkills_BackupSkillNameDoesNotCollide(t *testing.T) {
 	}
 }
 
+func TestInstallSkills_ClearsStaleStagingAndDedupsSymlinkTargets(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	// Seed stale file inside ~/.axen/staging/skills/s1/
+	staleFile := filepath.Join(resolvers.GetStagingDir(), "skills", "s1", "stale.txt")
+	_ = os.MkdirAll(filepath.Dir(staleFile), 0755)
+	_ = os.WriteFile(staleFile, []byte("leftover"), 0644)
+
+	realTarget := filepath.Join(tempHome, "real-target")
+	_ = os.MkdirAll(realTarget, 0755)
+	aliasTarget := filepath.Join(tempHome, "alias-target")
+	if err := os.Symlink(realTarget, aliasTarget); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = WriteConfig(&models.Config{Targets: map[string]string{
+		"t1": realTarget,
+		"t2": aliasTarget,
+	}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	skillDir := filepath.Join(srcDir, "s1")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("fresh"), 0644)
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["s1"] = models.SkillEntry{Path: "s1"}
+
+	results, err := InstallSkills(srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Targets: []string{"t1", "t2"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 1 || len(results[0].Destinations) != 1 {
+		t.Fatalf("expected symlinked targets to deduplicate to 1 destination, got %+v", results)
+	}
+	if _, err := os.Stat(filepath.Join(realTarget, "s1", "stale.txt")); !os.IsNotExist(err) {
+		t.Fatalf("stale file from previous crash leaked into installed skill")
+	}
+}
+
+func TestInstallSkillsContext_StopsOnCancel(t *testing.T) {
+	tempHome := t.TempDir()
+	_ = os.Setenv("AXEN_TEST_HOME", tempHome)
+	defer func() { _ = os.Unsetenv("AXEN_TEST_HOME") }()
+
+	targetDir := filepath.Join(tempHome, "target")
+	_ = os.MkdirAll(targetDir, 0755)
+	_ = WriteConfig(&models.Config{Targets: map[string]string{"t": targetDir}})
+	resolvers.ResetTargetPathCache()
+	defer resolvers.ResetTargetPathCache()
+
+	srcDir := filepath.Join(tempHome, "src")
+	skillDir := filepath.Join(srcDir, "s1")
+	_ = os.MkdirAll(skillDir, 0755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("data"), 0644)
+
+	manifest := models.NewManifest("ns")
+	manifest.Skills["s1"] = models.SkillEntry{Path: "s1"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := InstallSkillsContext(ctx, srcDir, manifest, models.NewLockfile(), "ns", InstallOptions{
+		Targets: []string{"t"},
+	})
+	if err == nil {
+		t.Fatal("expected canceled context to abort InstallSkillsContext")
+	}
+}

@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/harishphk/axen/internal/cli"
 	"fmt"
+	"github.com/harishphk/axen/internal/cli"
 	"log"
 	"os"
 	"path/filepath"

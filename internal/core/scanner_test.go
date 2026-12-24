@@ -99,3 +99,38 @@ targets: ["t1"]
 		t.Fatalf("Expected valid-skill, got %s", scanned[0].Frontmatter.Name)
 	}
 }
+
+func TestParseSkillMd_ComplexFrontmatter(t *testing.T) {
+	dir := t.TempDir()
+	content := `---
+name: complex-skill
+description: "Uses --- inside description"
+allowed-tools:
+  - Read
+  - Write
+metadata:
+  version: "1.2.3"
+  nested:
+    author: team
+---
+Body line 1
+---
+Body line 2`
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	fm, body, err := ParseSkillMd(dir)
+	if err != nil {
+		t.Fatalf("expected complex frontmatter to parse cleanly, got: %v", err)
+	}
+	if fm.MetadataString("version") != "1.2.3" {
+		t.Fatalf("expected version 1.2.3, got %q", fm.MetadataString("version"))
+	}
+	if len(fm.AllowedTools) != 2 || fm.AllowedTools[0] != "Read" || fm.AllowedTools[1] != "Write" {
+		t.Fatalf("unexpected allowed-tools: %+v", fm.AllowedTools)
+	}
+	if body != "Body line 1\n---\nBody line 2" {
+		t.Fatalf("unexpected body: %q", body)
+	}
+}
