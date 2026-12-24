@@ -164,8 +164,8 @@ func TestValidateManifest(t *testing.T) {
 				AxenVersion: "1",
 				Name:        "my-skills",
 				Skills: map[string]SkillEntry{
-					"s1":          {Path: "."},
-					"../../s2":    {Path: "."},
+					"s1":       {Path: "."},
+					"../../s2": {Path: "."},
 				},
 			},
 			wantErr: "lowercase kebab-case",

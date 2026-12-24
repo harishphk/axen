@@ -2,6 +2,7 @@ package models
 
 type LockfileSkill struct {
 	Version      string   `json:"version,omitempty"`
+	Ref          string   `json:"ref,omitempty"`
 	Targets      []string `json:"targets,omitempty"`
 	PathOverride string   `json:"path_override,omitempty"`
 }
@@ -31,9 +32,9 @@ type Lockfile struct {
 }
 
 type UpdateCache struct {
-	Namespaces              map[string]UpdateCacheEntry `json:"namespaces"`
-	CliUpdate               CliUpdateCache              `json:"cli_update"`
-	AutoUpdatedNamespaces   []string                    `json:"auto_updated_namespaces,omitempty"`
+	Namespaces            map[string]UpdateCacheEntry `json:"namespaces"`
+	CliUpdate             CliUpdateCache              `json:"cli_update"`
+	AutoUpdatedNamespaces []string                    `json:"auto_updated_namespaces,omitempty"`
 }
 
 type UpdateCacheEntry struct {

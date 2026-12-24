@@ -1,10 +1,13 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
-	"os"
-	"testing"
 )
 
 func TestLockfileManager(t *testing.T) {
@@ -45,18 +48,29 @@ func TestLockfileManager(t *testing.T) {
 		t.Fatalf("Expected 'test-ns', got %v", lockfile.Namespaces)
 	}
 
-	// 4. Corrupt file to test ReadLockfile error path
+	// 4. Corrupt file creates a backup and refuses to wipe state
 	err = os.WriteFile(resolvers.GetLockfilePath(), []byte("{invalid json}"), 0644)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockfile, err = ReadLockfile()
+	if _, err = ReadLockfile(); err == nil || !strings.Contains(err.Error(), "corrupted") {
+		t.Fatalf("Expected corrupted lockfile error, got %v", err)
+	}
+	backups, _ := filepath.Glob(resolvers.GetLockfilePath() + ".corrupt.*.bak")
+	if len(backups) == 0 {
+		t.Fatalf("Expected corrupted lockfile backup to be created")
+	}
+
+	// 4b. Newer/unsupported lockfile version refuses to overwrite state
+	err = os.WriteFile(resolvers.GetLockfilePath(), []byte(`{"axen_version":"2","namespaces":{}}`), 0644)
 	if err != nil {
-		t.Fatalf("Expected no error (should start fresh on corruption), got %v", err)
+		t.Fatal(err)
 	}
-	if len(lockfile.Namespaces) != 0 {
-		t.Fatalf("Expected empty lockfile, got %v", lockfile.Namespaces)
+	if _, err = ReadLockfile(); err == nil || !strings.Contains(err.Error(), "unsupported lockfile version") {
+		t.Fatalf("Expected unsupported version error, got %v", err)
 	}
+
+	lockfile = models.NewLockfile()
 
 	// 5. Test UpsertNamespace
 	lockfile = UpsertNamespace(lockfile, "ns1", models.NamespaceEntry{

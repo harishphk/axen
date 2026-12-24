@@ -13,6 +13,7 @@ import (
 
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
+	"github.com/harishphk/axen/internal/sources"
 )
 
 // ---------------------------------------------------------------------------
@@ -654,7 +655,7 @@ func TestPersistState_PreservesPolicyAndNilManifest(t *testing.T) {
 	}
 
 	// Should not panic even if manifest is nil
-	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed, false); err != nil {
+	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed, false, false); err != nil {
 		t.Fatalf("persistState failed: %v", err)
 	}
 
@@ -1665,10 +1666,152 @@ func TestEngine_ScopedTargetInstallPreservesExistingTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotTargets := lf.Namespaces["ns"].Skills.Installed["s1"].Targets
-	if len(gotTargets) != 0 {
-		// When merged targets == namespace default ["t1", "t2"], isOverride is false (empty slice inherits both)
-		if !slices.Equal(gotTargets, []string{"t1", "t2"}) {
-			t.Fatalf("expected s1 targets to keep both t1 and t2, got %v", gotTargets)
-		}
+	if !slices.Equal(gotTargets, []string{"t1", "t2"}) {
+		t.Fatalf("expected s1 explicit targets to keep both t1 and t2, got %v", gotTargets)
+	}
+}
+
+func TestEngine_Remove_BundleSkillExcludedAndNoInstall(t *testing.T) {
+	tempHome, targetDest := setupEngineTestEnv(t)
+	srcDir := filepath.Join(tempHome, "src-bundle")
+	createLocalTestSkill(t, srcDir, "a", "# a")
+	createLocalTestSkill(t, srcDir, "b", "# b")
+
+	manifest := &models.Manifest{
+		AxenVersion: "1",
+		Name:        "b-ns",
+		Targets:     []string{"test-agent"},
+		Skills: map[string]models.SkillEntry{
+			"a": {Path: "a"},
+			"b": {Path: "b"},
+		},
+		Bundles: map[string]models.Bundle{
+			"core": {Skills: []string{"a", "b"}},
+		},
+	}
+	_ = WriteManifest(srcDir, manifest)
+
+	engine := NewEngine()
+	_, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "b-ns",
+		SourceURL:     srcDir,
+		AddBundles:    []string{"core"},
+	})
+	if err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+
+	// Add a brand-new skill "c" upstream to the bundle before removing "a"
+	createLocalTestSkill(t, srcDir, "c", "# c")
+	manifest.Skills["c"] = models.SkillEntry{Path: "c"}
+	manifest.Bundles["core"] = models.Bundle{Skills: []string{"a", "b", "c"}}
+	_ = WriteManifest(srcDir, manifest)
+
+	res, err := engine.Remove(context.Background(), RemoveSpec{
+		NamespaceName: "b-ns",
+		RemoveSkills:  []string{"a"},
+	})
+	if err != nil {
+		t.Fatalf("remove failed: %v", err)
+	}
+	if len(res.Pruned) != 1 || res.Pruned[0].SkillName != "a" {
+		t.Fatalf("expected skill 'a' to be pruned, got %+v", res.Pruned)
+	}
+	if _, err := os.Stat(filepath.Join(targetDest, "a")); !os.IsNotExist(err) {
+		t.Fatalf("expected 'a' to be deleted from disk")
+	}
+	if _, err := os.Stat(filepath.Join(targetDest, "c")); !os.IsNotExist(err) {
+		t.Fatalf("remove must not install newly added upstream skill 'c'")
+	}
+
+	lf, err := ReadLockfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(lf.Namespaces["b-ns"].Excluded, "a") {
+		t.Fatalf("expected 'a' to be added to Excluded, got %v", lf.Namespaces["b-ns"].Excluded)
+	}
+}
+
+func TestEngine_Remove_DryRunSyncAllShowsPruned(t *testing.T) {
+	tempHome, targetDest := setupEngineTestEnv(t)
+	srcDir := filepath.Join(tempHome, "src-dry")
+	createLocalTestSkill(t, srcDir, "s1", "# s1")
+	createLocalTestSkill(t, srcDir, "s2", "# s2")
+
+	manifest := &models.Manifest{
+		AxenVersion: "1",
+		Name:        "dry-ns",
+		Targets:     []string{"test-agent"},
+		Skills: map[string]models.SkillEntry{
+			"s1": {Path: "s1"},
+			"s2": {Path: "s2"},
+		},
+	}
+	_ = WriteManifest(srcDir, manifest)
+
+	engine := NewEngine()
+	_, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "dry-ns",
+		SourceURL:     srcDir,
+		SyncAll:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := engine.Remove(context.Background(), RemoveSpec{
+		NamespaceName: "dry-ns",
+		RemoveSkills:  []string{"s1"},
+		DryRun:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pruned) != 1 || res.Pruned[0].SkillName != "s1" {
+		t.Fatalf("expected dry-run on SyncAll to preview pruning 's1', got %+v", res.Pruned)
+	}
+	if _, err := os.Stat(filepath.Join(targetDest, "s1")); err != nil {
+		t.Fatalf("dry-run must not delete 's1' from disk: %v", err)
+	}
+}
+
+func TestPersistState_ScopedInstallKeepsOlderNamespaceRef(t *testing.T) {
+	lockfile := models.NewLockfile()
+	lockfile.Namespaces["ns"] = models.NamespaceEntry{
+		Source:  "https://example.com/repo.git",
+		Type:    "git",
+		Ref:     "ref-old",
+		Targets: []string{"claude"},
+		Skills: models.NamespaceSkills{
+			Installed: map[string]models.LockfileSkill{
+				"s1": {Ref: "ref-old", Targets: []string{"claude"}},
+				"s2": {Ref: "ref-old", Targets: []string{"claude"}},
+			},
+		},
+	}
+
+	resolved := ResolvedState{
+		DesiredSkills: map[string]bool{"s1": true, "s2": true},
+		Intent:        Intent{Targets: []string{"claude"}},
+	}
+	results := []InstallResult{
+		{SkillName: "s1", Status: InstallStatusInstalled, Destinations: []Destination{{Target: "claude"}}},
+	}
+	fetch := &sources.FetchResult{Type: sources.SourceTypeGit, Ref: "ref-new"}
+
+	if err := persistState(lockfile, "ns", "https://example.com/repo.git", fetch, nil, resolved, results, nil, lockfile.Namespaces["ns"].Skills.Installed, false, true); err != nil {
+		t.Fatal(err)
+	}
+
+	ns := lockfile.Namespaces["ns"]
+	if ns.Ref != "ref-old" {
+		t.Fatalf("expected namespace ref to stay 'ref-old' while s2 is stale, got %q", ns.Ref)
+	}
+	if ns.Skills.Installed["s1"].Ref != "ref-new" {
+		t.Fatalf("expected s1 ref 'ref-new', got %q", ns.Skills.Installed["s1"].Ref)
+	}
+	if ns.Skills.Installed["s2"].Ref != "ref-old" {
+		t.Fatalf("expected s2 ref 'ref-old', got %q", ns.Skills.Installed["s2"].Ref)
 	}
 }

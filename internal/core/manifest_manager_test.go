@@ -26,7 +26,7 @@ func TestManifestManager(t *testing.T) {
 			Frontmatter: models.Frontmatter{
 				Name:     "s1",
 				Targets:  []string{"t1"},
-				Metadata: map[string]string{"version": "1.0"},
+				Metadata: map[string]any{"version": "1.0"},
 			},
 		},
 	}
@@ -92,7 +92,7 @@ func TestManifestManager(t *testing.T) {
 			RelativePath: "new",
 			Frontmatter: models.Frontmatter{
 				Name:     "new-skill",
-				Metadata: map[string]string{"version": "2.0"},
+				Metadata: map[string]any{"version": "2.0"},
 			},
 		},
 	}

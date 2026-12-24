@@ -283,4 +283,3 @@ func PromptUntrackedConflicts(p Prompter, conflicts []core.UntrackedConflict) (m
 
 	return decisions, nil
 }
-

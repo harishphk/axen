@@ -329,9 +329,9 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 	var addSkills []string
 	var addExcluded []string
 
-	// Handle SyncAll downgrade invariant when removing individual skills
-	if currentIntent.SyncAll && isPartialRemove && !spec.DryRun && !excludeMode {
-		if len(skillsToRemove) > 0 && spec.PromptExclude != nil {
+	// Handle SyncAll downgrade invariant when removing individual skills (including dry-run preview)
+	if currentIntent.SyncAll && isPartialRemove && !excludeMode {
+		if len(skillsToRemove) > 0 && !spec.DryRun && spec.PromptExclude != nil {
 			promptExclude, err := spec.PromptExclude(spec.NamespaceName)
 			if err != nil {
 				return nil, err
@@ -396,7 +396,29 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 	}
 
 	if excludeMode && len(skillsToRemove) > 0 {
-		addExcluded = skillsToRemove
+		addExcluded = append(addExcluded, skillsToRemove...)
+	}
+
+	// Removing a skill that belongs to a remaining subscribed bundle must exclude it,
+	// otherwise ResolveIntent re-expands the bundle and the remove is a silent no-op.
+	if !spec.RemoveAll && len(skillsToRemove) > 0 && manifest != nil {
+		remainingBundles := make(map[string]bool, len(currentIntent.Bundles))
+		for _, b := range currentIntent.Bundles {
+			remainingBundles[b] = true
+		}
+		for _, b := range bundlesToRemove {
+			delete(remainingBundles, b)
+		}
+		for _, skillName := range skillsToRemove {
+			for bName := range remainingBundles {
+				if bundle, ok := manifest.Bundles[bName]; ok && slices.Contains(bundle.Skills, skillName) {
+					if !slices.Contains(addExcluded, skillName) {
+						addExcluded = append(addExcluded, skillName)
+					}
+					break
+				}
+			}
+		}
 	}
 
 	action := IntentAction{
@@ -412,6 +434,7 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 	reconcileOpts := ReconcileOpts{
 		DryRun:           spec.DryRun,
 		UpdateMode:       false,
+		NoInstall:        true,
 		ConflictStrategy: spec.ConflictStrategy,
 		ConflictResolver: spec.ConflictResolver,
 	}
@@ -641,6 +664,7 @@ type ReconcileOpts struct {
 	Force                     bool
 	DryRun                    bool
 	UpdateMode                bool     // true = re-install unchanged skills too (for update command)
+	NoInstall                 bool     // true = prune only, never install new upstream skills (for remove command)
 	SkillScope                []string // if set, only process these specific skills (for install with explicit flags)
 	TargetScope               []string // if set, temporary targets scope for this run only
 	ConflictStrategy          string
@@ -839,7 +863,10 @@ func Reconcile(
 
 	// Phase 3: Determine what to process
 	var toProcess []string
-	if len(opts.SkillScope) > 0 {
+	if opts.NoInstall {
+		// Remove operations must never install newly added upstream skills.
+		toProcess = nil
+	} else if len(opts.SkillScope) > 0 {
 		// Scoped mode: only process specific skills the user asked for.
 		// This handles "install --skills=X --targets=Y" where X may already be installed
 		// but needs to be re-installed to a new target.
@@ -864,7 +891,7 @@ func Reconcile(
 		}
 
 		var err error
-		installResults, err = InstallSkills(fetchResult.LocalPath, manifest, lockfile, namespace,
+		installResults, err = InstallSkillsContext(ctx, fetchResult.LocalPath, manifest, lockfile, namespace,
 			InstallOptions{
 				Force:                     opts.Force,
 				DryRun:                    opts.DryRun,
@@ -912,7 +939,8 @@ func Reconcile(
 	// Phase 6: Persist
 	if !opts.DryRun {
 		isScopedTargetRun := len(opts.TargetScope) > 0 && !opts.UpdateMode
-		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled, isScopedTargetRun); err != nil {
+		isPartialOp := opts.NoInstall || len(opts.SkillScope) > 0
+		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled, isScopedTargetRun, isPartialOp); err != nil {
 			return nil, fmt.Errorf("failed to persist lockfile: %w", err)
 		}
 		updateSourcesCache(namespace, manifest)
@@ -951,24 +979,33 @@ func persistState(
 	pruneResults []PrunedSkill,
 	oldInstalled map[string]models.LockfileSkill,
 	isScopedTargetRun bool,
+	isPartialOp bool,
 ) error {
 	newInstalled := make(map[string]models.LockfileSkill)
+	existing, hasExisting := lockfile.Namespaces[namespace]
 
-	// 1. Carry forward old installed skills, excluding pruned ones
+	// 1. Carry forward old installed skills, excluding pruned ones (preserving explicit targets/refs)
 	prunedMap := make(map[string]bool)
 	for _, p := range pruneResults {
 		prunedMap[p.SkillName] = true
 	}
 	for name, info := range oldInstalled {
 		if !prunedMap[name] {
+			if len(info.Targets) == 0 && len(existing.Targets) > 0 {
+				info.Targets = slices.Clone(existing.Targets)
+			}
+			if info.Ref == "" && existing.Ref != "" {
+				info.Ref = existing.Ref
+			}
 			newInstalled[name] = info
 		}
 	}
 
-	// 2. Override/add newly installed skills
-	defaultTargets := make([]string, len(resolved.Intent.Targets))
-	copy(defaultTargets, resolved.Intent.Targets)
-	sort.Strings(defaultTargets)
+	// 2. Override/add newly installed skills with explicit targets and per-skill ref
+	installedRef := ""
+	if fetchResult != nil {
+		installedRef = fetchResult.Ref
+	}
 
 	for _, r := range installResults {
 		if r.Status != InstallStatusInstalled {
@@ -983,7 +1020,7 @@ func persistState(
 		if oldSkill, ok := oldInstalled[r.SkillName]; ok {
 			oldTgs := oldSkill.Targets
 			if len(oldTgs) == 0 {
-				oldTgs = resolved.Intent.Targets
+				oldTgs = existing.Targets
 			}
 			oldMap := make(map[string]bool)
 			for _, ot := range oldTgs {
@@ -1011,8 +1048,6 @@ func persistState(
 		}
 		sort.Strings(skillTargets)
 
-		isOverride := !slices.Equal(skillTargets, defaultTargets)
-
 		skillVersion := ""
 		skillPathOverride := ""
 		if manifest != nil {
@@ -1022,12 +1057,14 @@ func persistState(
 			}
 		}
 
-		ls := models.LockfileSkill{}
-		if isOverride {
-			ls.Targets = skillTargets
+		ls := models.LockfileSkill{
+			Targets: skillTargets,
 		}
 		if skillVersion != "" {
 			ls.Version = skillVersion
+		}
+		if installedRef != "" {
+			ls.Ref = installedRef
 		}
 		if skillPathOverride != "" {
 			ls.PathOverride = skillPathOverride
@@ -1042,8 +1079,6 @@ func persistState(
 		nsSource = fetchResult.LocalPath
 	}
 
-	existing, hasExisting := lockfile.Namespaces[namespace]
-
 	nsType := ""
 	if fetchResult != nil {
 		nsType = string(fetchResult.Type)
@@ -1054,6 +1089,16 @@ func persistState(
 	nsRef := ""
 	if fetchResult != nil {
 		nsRef = fetchResult.Ref
+		// On partial install/remove, keep existing namespace ref if any remaining
+		// installed skill is still on an older ref so `axen update` updates them.
+		if hasExisting && existing.Ref != "" && isPartialOp {
+			for _, ls := range newInstalled {
+				if ls.Ref != "" && ls.Ref != fetchResult.Ref {
+					nsRef = existing.Ref
+					break
+				}
+			}
+		}
 	} else if hasExisting {
 		nsRef = existing.Ref
 	}

@@ -19,8 +19,13 @@ func FetchLocal(dirPath string) (string, string, error) {
 		return "", "", utils.NewSourceError("Local directory does not exist", resolved)
 	}
 
-	mtime, _ := utils.GetDirectoryMtime(resolved)
-	ref := fmt.Sprintf("local-%d", mtime)
-
-	return resolved, ref, nil
+	fp, err := utils.GetDirectoryFingerprint(resolved)
+	if err != nil {
+		mtime, _ := utils.GetDirectoryMtime(resolved)
+		return resolved, fmt.Sprintf("local-%d", mtime), nil
+	}
+	if len(fp) > 16 {
+		fp = fp[:16]
+	}
+	return resolved, fmt.Sprintf("local-%s", fp), nil
 }

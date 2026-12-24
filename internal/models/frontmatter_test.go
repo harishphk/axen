@@ -8,8 +8,8 @@ func TestFrontmatterStruct(t *testing.T) {
 		Description:   "desc",
 		License:       "MIT",
 		Compatibility: "axen>=1",
-		Metadata:      map[string]string{"k": "v"},
-		AllowedTools:  "tool1",
+		Metadata:      map[string]any{"k": "v"},
+		AllowedTools:  StringOrSlice{"tool1"},
 		Targets:       []string{"t1"},
 	}
 	if fm.Name != "name" {

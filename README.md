@@ -143,7 +143,7 @@ axen source add example/agent-skills --update-policy=daily
 ### 2. Install Skills
 Install skills into your detected AI agent targets. Axen will automatically detect which editors (Cursor, Windsurf, etc.) you have installed:
 ```bash
-axen install agent-skills
+axen install example__agent-skills
 ```
 *Tip: Run with `-d` / `--dry-run` first to preview the installation plan safely!*
 
@@ -229,8 +229,8 @@ List your skills and define installation bundles. Here is an example manifest st
 *   **Skills**: Individual components containing target configurations and paths to a `SKILL.md` file.
 *   **Bundles**: Groups of related skills. 
     *   If a bundle has `"is_default": true`, Axen automatically installs it when running `axen install <source>` without flags.
-    *   You can install specific bundles using the `-b` / `--bundle` flag: `axen install agent-skills -b deploy`.
-    *   You can remove specific bundles using: `axen remove agent-skills -b deploy`.
+    *   You can install specific bundles using the `-b` / `--bundle` flag: `axen install example__agent-skills -b deploy`.
+    *   You can remove specific bundles using: `axen remove example__agent-skills -b deploy`.
 
 ---
 

@@ -1,19 +1,35 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/utils"
 )
 
 func ReadLockfile() (*models.Lockfile, error) {
-	lockfile, err := loadStateOrDefault(
-		resolvers.GetLockfilePath(),
-		func() models.Lockfile { return *models.NewLockfile() },
-		"Lockfile is corrupted, starting fresh",
-	)
+	lockfilePath := resolvers.GetLockfilePath()
+
+	data, err := os.ReadFile(lockfilePath)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, os.ErrNotExist) {
+			return models.NewLockfile(), nil
+		}
+		return nil, utils.WrapFileSystemError("Failed to read lockfile", lockfilePath, err)
+	}
+
+	var lockfile models.Lockfile
+	if err := json.Unmarshal(data, &lockfile); err != nil {
+		backupPath := fmt.Sprintf("%s.corrupt.%s.bak", lockfilePath, time.Now().UTC().Format("20060102T150405Z"))
+		if backupErr := os.WriteFile(backupPath, data, 0600); backupErr != nil {
+			return nil, fmt.Errorf("lockfile at %s is corrupted (%w); refusing to overwrite it", lockfilePath, err)
+		}
+		return nil, fmt.Errorf("lockfile at %s is corrupted (%w); backup saved to %s — refusing to overwrite it", lockfilePath, err, backupPath)
 	}
 
 	// Initialize Namespaces if it was null in JSON
@@ -22,8 +38,7 @@ func ReadLockfile() (*models.Lockfile, error) {
 	}
 
 	if lockfile.AxenVersion != "1" {
-		utils.Warn("Lockfile version %q is unsupported, starting fresh", lockfile.AxenVersion)
-		return models.NewLockfile(), nil
+		return nil, fmt.Errorf("unsupported lockfile version %q in %s (expected \"1\"); upgrade axen instead of overwriting it", lockfile.AxenVersion, lockfilePath)
 	}
 
 	// Validate each namespace individually so one bad entry doesn't wipe all state

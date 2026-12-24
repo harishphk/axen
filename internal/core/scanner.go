@@ -18,6 +18,24 @@ type ScannedSkill struct {
 	Body         string
 }
 
+// extractFrontmatter splits line-anchored YAML frontmatter (opening --- on line 1,
+// closing --- on its own line) so "---" inside descriptions/values does not break parsing.
+func extractFrontmatter(content string) (frontmatterStr string, body string, ok bool) {
+	content = strings.TrimPrefix(content, "\xef\xbb\xbf") // strip UTF-8 BOM if present
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
+		return "", "", false
+	}
+	rest := normalized[4:]
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		if strings.TrimRight(line, " \t") == "---" {
+			return strings.Join(lines[:i], "\n"), strings.TrimSpace(strings.Join(lines[i+1:], "\n")), true
+		}
+	}
+	return "", "", false
+}
+
 const maxSkillMdSize = 4 << 20 // 4 MiB
 
 func ParseSkillMd(skillDir string) (models.Frontmatter, string, error) {
@@ -42,14 +60,10 @@ func ParseSkillMd(skillDir string) (models.Frontmatter, string, error) {
 		return models.Frontmatter{}, "", utils.NewFrontmatterError("No SKILL.md file found", skillDir)
 	}
 
-	// Simple frontmatter parser: look for ---
-	parts := strings.SplitN(fileContent, "---", 3)
-	if len(parts) < 3 {
+	frontmatterStr, body, ok := extractFrontmatter(fileContent)
+	if !ok {
 		return models.Frontmatter{}, "", utils.NewFrontmatterError("SKILL.md has no YAML frontmatter", filePath)
 	}
-
-	frontmatterStr := parts[1]
-	body := strings.TrimSpace(parts[2])
 
 	var frontmatter models.Frontmatter
 	err := yaml.Unmarshal([]byte(frontmatterStr), &frontmatter)

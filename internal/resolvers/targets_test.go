@@ -1,8 +1,8 @@
 package resolvers
 
 import (
-	"github.com/harishphk/axen/internal/models"
 	"encoding/json"
+	"github.com/harishphk/axen/internal/models"
 	"os"
 	"path/filepath"
 	"testing"

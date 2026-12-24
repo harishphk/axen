@@ -39,5 +39,3 @@ func NewFileSystemError(msg, path string) *AxenError {
 func WrapFileSystemError(msg, path string, err error) *AxenError {
 	return &AxenError{Message: fmt.Sprintf("%s (path: %s)", msg, path), Code: "FS_ERROR", Err: err}
 }
-
-

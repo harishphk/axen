@@ -1,12 +1,16 @@
 package utils
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -19,6 +23,13 @@ func EnsureDir(dirPath string) error {
 }
 
 func CopyDir(src, dest string) error {
+	return CopyDirWithContext(context.Background(), src, dest)
+}
+
+func CopyDirWithContext(ctx context.Context, src, dest string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := EnsureDir(filepath.Dir(dest)); err != nil {
 		return err
 	}
@@ -30,6 +41,9 @@ func CopyDir(src, dest string) error {
 	return filepath.Walk(cleanSrc, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		relPath, err := filepath.Rel(cleanSrc, path)
 		if err != nil {
@@ -218,6 +232,38 @@ func FindSkillDirs(rootDir string) ([]string, error) {
 
 	err := walk(rootDir, 0)
 	return skillDirs, err
+}
+
+// GetDirectoryFingerprint computes a deterministic SHA-256 hash over relative
+// file paths, sizes, and modification timestamps so additions, deletions, renames,
+// and edits in local skill sources are all detected reliably.
+func GetDirectoryFingerprint(rootDir string) (string, error) {
+	var entries []string
+	err := filepath.Walk(rootDir, func(path string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return nil // ignore unreadable entries
+		}
+		if info.IsDir() && (strings.HasPrefix(info.Name(), ".") || info.Name() == "node_modules") && path != rootDir {
+			return filepath.SkipDir
+		}
+		if !info.IsDir() {
+			rel, relErr := filepath.Rel(rootDir, path)
+			if relErr != nil {
+				return nil
+			}
+			entries = append(entries, fmt.Sprintf("%s\x00%d\x00%d", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano()))
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(entries)
+	h := sha256.New()
+	for _, e := range entries {
+		_, _ = io.WriteString(h, e+"\n")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func GetDirectoryMtime(rootDir string) (int64, error) {

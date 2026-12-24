@@ -352,3 +352,28 @@ func TestReadFileLimitedRegular(t *testing.T) {
 		}
 	}
 }
+
+func TestGetDirectoryFingerprint_DetectsDeletion(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "a.txt")
+	f2 := filepath.Join(dir, "b.txt")
+	_ = os.WriteFile(f1, []byte("one"), 0644)
+	_ = os.WriteFile(f2, []byte("two"), 0644)
+
+	fp1, err := GetDirectoryFingerprint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(f2); err != nil {
+		t.Fatal(err)
+	}
+
+	fp2, err := GetDirectoryFingerprint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp1 == fp2 {
+		t.Fatalf("expected fingerprint to change after deleting file, both were %s", fp1)
+	}
+}
