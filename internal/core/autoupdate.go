@@ -18,6 +18,7 @@ import (
 	"github.com/harishphk/axen/internal/sources"
 	"github.com/harishphk/axen/internal/utils"
 	"github.com/pterm/pterm"
+	"golang.org/x/term"
 )
 
 var (
@@ -59,11 +60,7 @@ func WriteUpdateCache(cache *models.UpdateCache) error {
 }
 
 func isStderrTTY() bool {
-	info, err := os.Stderr.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return term.IsTerminal(int(os.Stderr.Fd()))
 }
 
 func CheckAndNotifyUpdates() {

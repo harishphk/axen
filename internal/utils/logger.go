@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/pterm/pterm"
+	"golang.org/x/term"
 )
 
 func Success(msg string, args ...any) {
@@ -20,8 +21,7 @@ func Warn(msg string, args ...any) {
 
 func Error(msg string, args ...any) {
 	errPrinter := pterm.Error.WithWriter(os.Stderr)
-	info, err := os.Stderr.Stat()
-	if os.Getenv("NO_COLOR") != "" || err != nil || (info.Mode()&os.ModeCharDevice) == 0 {
+	if os.Getenv("NO_COLOR") != "" || !term.IsTerminal(int(os.Stderr.Fd())) {
 		errPrinter = errPrinter.WithMessageStyle(pterm.NewStyle()).WithPrefix(pterm.Prefix{Text: " ERROR ", Style: pterm.NewStyle()})
 	}
 	errPrinter.Printf(msg+"\n", args...)
