@@ -18,7 +18,6 @@ import (
 	"github.com/harishphk/axen/internal/sources"
 	"github.com/harishphk/axen/internal/utils"
 	"github.com/pterm/pterm"
-	"golang.org/x/term"
 )
 
 var (
@@ -59,10 +58,6 @@ func WriteUpdateCache(cache *models.UpdateCache) error {
 	return utils.WriteJson(resolvers.GetUpdateCachePath(), cache)
 }
 
-func isStderrTTY() bool {
-	return term.IsTerminal(int(os.Stderr.Fd()))
-}
-
 func CheckAndNotifyUpdates() {
 	cache, err := ReadUpdateCache()
 	if err != nil {
@@ -70,7 +65,7 @@ func CheckAndNotifyUpdates() {
 	}
 
 	modified := false
-	useColor := isStderrTTY() && os.Getenv("NO_COLOR") == "" && !pterm.RawOutput
+	useColor := utils.IsTerminal(os.Stderr) && os.Getenv("NO_COLOR") == "" && !pterm.RawOutput
 
 	cyan := func(s string) string {
 		if useColor {

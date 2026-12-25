@@ -8,13 +8,9 @@ import (
 	"syscall"
 
 	"github.com/harishphk/axen/internal/cli"
+	"github.com/harishphk/axen/internal/utils"
 	"github.com/pterm/pterm"
-	"golang.org/x/term"
 )
-
-func isTTY(f *os.File) bool {
-	return term.IsTerminal(int(f.Fd()))
-}
 
 func hasNoColorFlag(args []string) bool {
 	return slices.Contains(args, "--no-color")
@@ -22,7 +18,7 @@ func hasNoColorFlag(args []string) bool {
 
 func main() {
 	noColor := os.Getenv("NO_COLOR") != "" || hasNoColorFlag(os.Args[1:])
-	if !noColor && isTTY(os.Stdout) {
+	if !noColor && utils.IsTerminal(os.Stdout) {
 		pterm.EnableColor()
 	} else {
 		pterm.DisableColor()
@@ -36,7 +32,7 @@ func main() {
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		errPrinter := pterm.Error.WithWriter(os.Stderr)
-		if noColor || !isTTY(os.Stderr) {
+		if noColor || !utils.IsTerminal(os.Stderr) {
 			errPrinter = errPrinter.WithMessageStyle(pterm.NewStyle()).WithPrefix(pterm.Prefix{Text: " ERROR ", Style: pterm.NewStyle()})
 		}
 		errPrinter.Println(err.Error())
