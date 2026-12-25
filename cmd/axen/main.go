@@ -9,14 +9,11 @@ import (
 
 	"github.com/harishphk/axen/internal/cli"
 	"github.com/pterm/pterm"
+	"golang.org/x/term"
 )
 
 func isTTY(f *os.File) bool {
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return term.IsTerminal(int(f.Fd()))
 }
 
 func hasNoColorFlag(args []string) bool {
