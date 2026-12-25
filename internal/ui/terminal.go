@@ -5,8 +5,8 @@ import (
 	"os"
 
 	"atomicgo.dev/keyboard/keys"
+	"github.com/harishphk/axen/internal/utils"
 	"github.com/pterm/pterm"
-	"golang.org/x/term"
 )
 
 // TerminalPrompter is the real implementation of Prompter using pterm.
@@ -17,7 +17,7 @@ func NewTerminalPrompter() *TerminalPrompter {
 }
 
 func requireInteractiveTTY() error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	if !utils.IsTerminal(os.Stdin) {
 		return fmt.Errorf("interactive prompt requires a terminal (stdin is not a TTY); pass explicit flags instead")
 	}
 	return nil
