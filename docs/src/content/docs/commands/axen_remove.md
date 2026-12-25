@@ -20,6 +20,7 @@ axen remove [namespace] [flags]
   -e, --exclude          Automatically add removed skills to the exclude list (bypasses prompt)
   -h, --help             help for remove
   -s, --skills strings   Comma-separated list of specific skills to remove
+      --stop-sync        Stop auto-syncing all skills when removing from a sync_all source (bypasses prompt)
 ```
 
 ### Options inherited from parent commands

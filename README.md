@@ -3,7 +3,7 @@
 > **A configuration-driven CLI to manage and sync AI Agent Skills across multiple targets and sources.**
 
 [![Go Report Card](https://goreportcard.com/badge/github.com/harishphk/axen)](https://goreportcard.com/report/github.com/harishphk/axen)
-[![Documentation](https://img.shields.io/badge/docs-axen.dev-blueviolet)](https://axen.domains.workers.dev/)
+[![Documentation](https://img.shields.io/badge/docs-axen.domains.workers.dev-blueviolet)](https://axen.domains.workers.dev/)
 [![License](https://img.shields.io/badge/license-MIT-blue)](/LICENSE)
 [![CI Status](https://github.com/harishphk/axen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harishphk/axen/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/harishphk/axen)](https://github.com/harishphk/axen/releases)

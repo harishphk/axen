@@ -1,16 +1,29 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/harishphk/axen/internal/models"
 	"github.com/harishphk/axen/internal/resolvers"
 	"github.com/harishphk/axen/internal/utils"
 )
+
+// saveLockfileBackup writes raw bytes to a single stable .corrupt.bak path,
+// avoiding duplicate writes when the existing backup already matches.
+func saveLockfileBackup(lockfilePath string, data []byte) (string, error) {
+	backupPath := lockfilePath + ".corrupt.bak"
+	if existing, err := os.ReadFile(backupPath); err == nil && bytes.Equal(existing, data) {
+		return backupPath, nil
+	}
+	if err := os.WriteFile(backupPath, data, 0600); err != nil {
+		return "", err
+	}
+	return backupPath, nil
+}
 
 func ReadLockfile() (*models.Lockfile, error) {
 	lockfilePath := resolvers.GetLockfilePath()
@@ -25,8 +38,8 @@ func ReadLockfile() (*models.Lockfile, error) {
 
 	var lockfile models.Lockfile
 	if err := json.Unmarshal(data, &lockfile); err != nil {
-		backupPath := fmt.Sprintf("%s.corrupt.%s.bak", lockfilePath, time.Now().UTC().Format("20060102T150405Z"))
-		if backupErr := os.WriteFile(backupPath, data, 0600); backupErr != nil {
+		backupPath, backupErr := saveLockfileBackup(lockfilePath, data)
+		if backupErr != nil {
 			return nil, fmt.Errorf("lockfile at %s is corrupted (%w); refusing to overwrite it", lockfilePath, err)
 		}
 		return nil, fmt.Errorf("lockfile at %s is corrupted (%w); backup saved to %s — refusing to overwrite it", lockfilePath, err, backupPath)
@@ -37,18 +50,39 @@ func ReadLockfile() (*models.Lockfile, error) {
 		lockfile.Namespaces = make(map[string]models.NamespaceEntry)
 	}
 
-	if lockfile.AxenVersion != "1" {
+	// Treat missing/empty axen_version as v1 for backwards compatibility
+	if lockfile.AxenVersion == "" {
+		lockfile.AxenVersion = "1"
+	} else if lockfile.AxenVersion != "1" {
 		return nil, fmt.Errorf("unsupported lockfile version %q in %s (expected \"1\"); upgrade axen instead of overwriting it", lockfile.AxenVersion, lockfilePath)
 	}
 
-	// Validate each namespace individually so one bad entry doesn't wipe all state
+	// Validate each namespace individually so one bad entry doesn't wipe all state,
+	// saving a single backup before dropping any invalid entries.
+	var dropped []string
+	backedUp := false
+	backupPath := ""
+	ensureBackup := func() {
+		if backedUp {
+			return
+		}
+		backedUp = true
+		if p, bErr := saveLockfileBackup(lockfilePath, data); bErr == nil {
+			backupPath = p
+		}
+	}
+
 	for name, entry := range lockfile.Namespaces {
 		if err := models.ValidateNamespaceName(name); err != nil {
+			ensureBackup()
+			dropped = append(dropped, name)
 			utils.Warn("Skipping invalid lockfile namespace %q: %s", name, err.Error())
 			delete(lockfile.Namespaces, name)
 			continue
 		}
 		if entry.Type != "git" && entry.Type != "local" || entry.Source == "" {
+			ensureBackup()
+			dropped = append(dropped, name)
 			utils.Warn("Skipping invalid lockfile entry %q (type=%q, source=%q)", name, entry.Type, entry.Source)
 			delete(lockfile.Namespaces, name)
 			continue
@@ -68,6 +102,14 @@ func ReadLockfile() (*models.Lockfile, error) {
 		}
 
 		lockfile.Namespaces[name] = entry
+	}
+
+	if len(dropped) > 0 {
+		if backupPath != "" {
+			utils.Warn("Dropped %d invalid lockfile entr(ies) (%v); original saved to %s", len(dropped), dropped, backupPath)
+		} else {
+			utils.Warn("Dropped %d invalid lockfile entr(ies) (%v)", len(dropped), dropped)
+		}
 	}
 
 	return &lockfile, nil

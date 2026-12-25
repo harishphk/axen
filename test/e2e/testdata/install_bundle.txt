@@ -14,9 +14,9 @@ exec axen install local-repo -b frontend -t claude
 stdout 'skill1'
 ! stdout 'skill2'
 
-# Test invalid bundle warning
-exec axen install local-repo -b unknown_bundle -t claude
-stdout 'Bundle .unknown_bundle. not found in manifest'
+# Test invalid bundle returns error
+! exec axen install local-repo -b unknown_bundle -t claude
+stderr 'bundle "unknown_bundle" not found in manifest'
 
 -- local-repo/axen.json --
 {"axen_version": "1", "name": "local-repo", "skills": {"skill1": {"path": "."}, "skill2": {"path": "."}}, "bundles": {"frontend": {"skills": ["skill1"]}, "default": {"is_default": true, "skills": ["skill2"]}}}

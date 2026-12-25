@@ -16,6 +16,7 @@ type RunRemoveOptions struct {
 	All            bool
 	DryRun         bool
 	Exclude        bool
+	StopSync       bool
 	SkillsFilter   []string
 	BundleFilter   []string
 	IsSourceRemove bool
@@ -36,6 +37,7 @@ func NewCmdRemove(deps *Dependencies) *cobra.Command {
 			all, _ := cmd.Flags().GetBool("all")
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			exclude, _ := cmd.Flags().GetBool("exclude")
+			stopSync, _ := cmd.Flags().GetBool("stop-sync")
 			skillsStr, _ := cmd.Flags().GetStringSlice("skills")
 			bundleStr, _ := cmd.Flags().GetStringSlice("bundle")
 
@@ -48,6 +50,7 @@ func NewCmdRemove(deps *Dependencies) *cobra.Command {
 				All:          all,
 				DryRun:       dryRun,
 				Exclude:      exclude,
+				StopSync:     stopSync,
 				SkillsFilter: skillsStr,
 				BundleFilter: bundleStr,
 			}
@@ -59,11 +62,13 @@ func NewCmdRemove(deps *Dependencies) *cobra.Command {
 	cmd.Flags().BoolP("all", "a", false, "Remove the entire repository and all its skills")
 	cmd.Flags().BoolP("dry-run", "d", false, "Preview changes without executing")
 	cmd.Flags().BoolP("exclude", "e", false, "Automatically add removed skills to the exclude list (bypasses prompt)")
+	cmd.Flags().Bool("stop-sync", false, "Stop auto-syncing all skills when removing from a sync_all source (bypasses prompt)")
 	cmd.Flags().StringSliceP("skills", "s", nil, "Comma-separated list of specific skills to remove")
 	cmd.Flags().StringSliceP("bundle", "b", nil, "Comma-separated list of specific bundles to remove")
 
 	cmd.MarkFlagsMutuallyExclusive("all", "skills")
 	cmd.MarkFlagsMutuallyExclusive("all", "bundle")
+	cmd.MarkFlagsMutuallyExclusive("exclude", "stop-sync")
 
 	return cmd
 }
@@ -144,6 +149,7 @@ func runRemove(ctx context.Context, deps *Dependencies, namespaceName string, op
 		RemoveSkills:  skillsToRemove,
 		RemoveBundles: bundlesToRemove,
 		Exclude:       opts.Exclude,
+		StopSync:      opts.StopSync,
 		PromptExclude: func(ns string) (bool, error) {
 			return ui.PromptSyncAllRemoval(deps.Prompter, ns)
 		},

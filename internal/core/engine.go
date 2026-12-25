@@ -95,6 +95,7 @@ type RemoveSpec struct {
 	RemoveSkills     []string
 	RemoveBundles    []string
 	Exclude          bool
+	StopSync         bool
 	PromptExclude    func(namespace string) (bool, error)
 	OnNamespaceEmpty func(namespace string) (bool, error)
 	OnRemovedSource  func(namespace string)
@@ -265,6 +266,20 @@ func (e *DefaultEngine) installWithLockfile(ctx context.Context, lockfile *model
 
 	newIntent := MergeIntent(currentIntent, action)
 
+	// Explicitly passing --all clears all exclusions so excluded bundle skills are restored.
+	if spec.SyncAll {
+		newIntent.Excluded = nil
+	} else if len(spec.AddBundles) > 0 && manifest != nil {
+		// Explicitly reinstalling a bundle restores any previously excluded skills in that bundle.
+		var toRestore []string
+		for _, bName := range spec.AddBundles {
+			if b, ok := manifest.Bundles[bName]; ok {
+				toRestore = append(toRestore, b.Skills...)
+			}
+		}
+		newIntent.Excluded = removeStrs(newIntent.Excluded, toRestore)
+	}
+
 	// If SyncAll was requested in this operation, do not restrict reconciliation to a partial skillScope
 	effectiveSkillScope := skillScope
 	if spec.SyncAll {
@@ -331,13 +346,17 @@ func (e *DefaultEngine) Remove(ctx context.Context, spec RemoveSpec) (*Reconcile
 
 	// Handle SyncAll downgrade invariant when removing individual skills (including dry-run preview)
 	if currentIntent.SyncAll && isPartialRemove && !excludeMode {
-		if len(skillsToRemove) > 0 && !spec.DryRun && spec.PromptExclude != nil {
-			promptExclude, err := spec.PromptExclude(spec.NamespaceName)
-			if err != nil {
-				return nil, err
-			}
-			if promptExclude {
-				excludeMode = true
+		if len(skillsToRemove) > 0 && !spec.StopSync {
+			if spec.DryRun {
+				utils.Info("Previewing stop-sync removal; pass --exclude (-e) to keep auto-syncing and exclude removed skills, or --stop-sync to confirm stopping auto-sync.")
+			} else if spec.PromptExclude != nil {
+				promptExclude, err := spec.PromptExclude(spec.NamespaceName)
+				if err != nil {
+					return nil, err
+				}
+				if promptExclude {
+					excludeMode = true
+				}
 			}
 		}
 
@@ -939,8 +958,7 @@ func Reconcile(
 	// Phase 6: Persist
 	if !opts.DryRun {
 		isScopedTargetRun := len(opts.TargetScope) > 0 && !opts.UpdateMode
-		isPartialOp := opts.NoInstall || len(opts.SkillScope) > 0
-		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled, isScopedTargetRun, isPartialOp); err != nil {
+		if err := persistState(lockfile, namespace, source, fetchResult, manifest, resolved, installResults, pruneResults, currentInstalled, isScopedTargetRun); err != nil {
 			return nil, fmt.Errorf("failed to persist lockfile: %w", err)
 		}
 		updateSourcesCache(namespace, manifest)
@@ -979,7 +997,6 @@ func persistState(
 	pruneResults []PrunedSkill,
 	oldInstalled map[string]models.LockfileSkill,
 	isScopedTargetRun bool,
-	isPartialOp bool,
 ) error {
 	newInstalled := make(map[string]models.LockfileSkill)
 	existing, hasExisting := lockfile.Namespaces[namespace]
@@ -1089,9 +1106,10 @@ func persistState(
 	nsRef := ""
 	if fetchResult != nil {
 		nsRef = fetchResult.Ref
-		// On partial install/remove, keep existing namespace ref if any remaining
-		// installed skill is still on an older ref so `axen update` updates them.
-		if hasExisting && existing.Ref != "" && isPartialOp {
+		// Keep existing namespace ref whenever any remaining installed skill is still
+		// on an older ref (whether from partial ops or skipped/conflicting skills on update)
+		// so the next `axen update` does not falsely report the namespace up to date.
+		if hasExisting && existing.Ref != "" {
 			for _, ls := range newInstalled {
 				if ls.Ref != "" && ls.Ref != fetchResult.Ref {
 					nsRef = existing.Ref

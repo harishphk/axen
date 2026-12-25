@@ -34,6 +34,7 @@ func NewCmdSource(deps *Dependencies) *cobra.Command {
 
 			name, _ := cmd.Flags().GetString("name")
 			installFlag, _ := cmd.Flags().GetBool("install")
+			noInstallFlag, _ := cmd.Flags().GetBool("no-install")
 			updatePolicy, _ := cmd.Flags().GetString("update-policy")
 			if !cmd.Flags().Changed("update-policy") {
 				cfg, err := core.ReadConfig()
@@ -45,12 +46,14 @@ func NewCmdSource(deps *Dependencies) *cobra.Command {
 				return fmt.Errorf("invalid update policy %q (must be daily, weekly, or manual)", updatePolicy)
 			}
 
-			return runSourceAdd(cmd.Context(), deps, args[0], installFlag, name, updatePolicy)
+			return runSourceAdd(cmd.Context(), deps, args[0], installFlag, noInstallFlag, name, updatePolicy)
 		},
 	}
 	addCmd.Flags().StringP("name", "n", "", "Custom name for the source namespace")
 	addCmd.Flags().BoolP("install", "i", false, "Install all skills immediately after adding the source")
+	addCmd.Flags().Bool("no-install", false, "Register the source without installing any skills")
 	addCmd.Flags().StringP("update-policy", "u", "daily", "Set the auto-update policy (daily, weekly, manual)")
+	addCmd.MarkFlagsMutuallyExclusive("install", "no-install")
 	cmd.AddCommand(addCmd)
 
 	listCmd := &cobra.Command{
@@ -100,7 +103,7 @@ func NewCmdSource(deps *Dependencies) *cobra.Command {
 	return cmd
 }
 
-func runSourceAdd(ctx context.Context, deps *Dependencies, source string, installFlag bool, customName string, updatePolicy string) error {
+func runSourceAdd(ctx context.Context, deps *Dependencies, source string, installFlag bool, noInstallFlag bool, customName string, updatePolicy string) error {
 	namespaceName := customName
 	if namespaceName == "" {
 		namespaceName = resolvers.DeriveNamespace(source)
@@ -177,6 +180,10 @@ func runSourceAdd(ctx context.Context, deps *Dependencies, source string, instal
 	}
 
 	utils.Success("Successfully added source %s!", pterm.Cyan(namespaceName))
+
+	if noInstallFlag {
+		return nil
+	}
 
 	// Chain into the interactive installer with pre-inspected manifest
 	opts := RunInstallOptions{
