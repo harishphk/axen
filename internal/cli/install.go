@@ -174,7 +174,7 @@ func runInstall(ctx context.Context, deps *Dependencies, namespaceName string, o
 
 	for _, bName := range opts.BundleFilter {
 		if _, ok := manifest.Bundles[bName]; !ok {
-			utils.Warn("Bundle \"%s\" not found in manifest, skipping", bName)
+			return fmt.Errorf("bundle %q not found in manifest for %q", bName, namespaceName)
 		}
 	}
 

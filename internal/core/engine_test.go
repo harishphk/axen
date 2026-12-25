@@ -655,7 +655,7 @@ func TestPersistState_PreservesPolicyAndNilManifest(t *testing.T) {
 	}
 
 	// Should not panic even if manifest is nil
-	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed, false, false); err != nil {
+	if err := persistState(lockfile, "my-ns", "https://github.com/example/skills.git", nil, nil, resolved, installResults, nil, lockfile.Namespaces["my-ns"].Skills.Installed, false); err != nil {
 		t.Fatalf("persistState failed: %v", err)
 	}
 
@@ -1800,7 +1800,7 @@ func TestPersistState_ScopedInstallKeepsOlderNamespaceRef(t *testing.T) {
 	}
 	fetch := &sources.FetchResult{Type: sources.SourceTypeGit, Ref: "ref-new"}
 
-	if err := persistState(lockfile, "ns", "https://example.com/repo.git", fetch, nil, resolved, results, nil, lockfile.Namespaces["ns"].Skills.Installed, false, true); err != nil {
+	if err := persistState(lockfile, "ns", "https://github.com/example/repo.git", fetch, nil, resolved, results, nil, lockfile.Namespaces["ns"].Skills.Installed, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1813,5 +1813,82 @@ func TestPersistState_ScopedInstallKeepsOlderNamespaceRef(t *testing.T) {
 	}
 	if ns.Skills.Installed["s2"].Ref != "ref-old" {
 		t.Fatalf("expected s2 ref 'ref-old', got %q", ns.Skills.Installed["s2"].Ref)
+	}
+}
+
+func TestEngine_ReinstallBundleAndAllClearsExclusions(t *testing.T) {
+	tempHome, targetDest := setupEngineTestEnv(t)
+	srcDir := filepath.Join(tempHome, "src-reinclude")
+	createLocalTestSkill(t, srcDir, "a", "# a")
+	createLocalTestSkill(t, srcDir, "b", "# b")
+
+	manifest := &models.Manifest{
+		AxenVersion: "1",
+		Name:        "r-ns",
+		Targets:     []string{"test-agent"},
+		Skills: map[string]models.SkillEntry{
+			"a": {Path: "a"},
+			"b": {Path: "b"},
+		},
+		Bundles: map[string]models.Bundle{
+			"core": {Skills: []string{"a", "b"}},
+		},
+	}
+	_ = WriteManifest(srcDir, manifest)
+
+	engine := NewEngine()
+	if _, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "r-ns",
+		SourceURL:     srcDir,
+		AddBundles:    []string{"core"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Remove(context.Background(), RemoveSpec{
+		NamespaceName: "r-ns",
+		RemoveSkills:  []string{"a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reinstalling the bundle explicitly should restore excluded skill "a"
+	if _, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "r-ns",
+		SourceURL:     srcDir,
+		AddBundles:    []string{"core"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(targetDest, "a")); err != nil {
+		t.Fatalf("expected reinstalling bundle to restore excluded skill 'a': %v", err)
+	}
+	lf, err := ReadLockfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(lf.Namespaces["r-ns"].Excluded, "a") {
+		t.Fatalf("expected 'a' to be cleared from Excluded, got %v", lf.Namespaces["r-ns"].Excluded)
+	}
+
+	// Exclude again and restore via SyncAll (--all)
+	if _, err := engine.Remove(context.Background(), RemoveSpec{
+		NamespaceName: "r-ns",
+		RemoveSkills:  []string{"a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Install(context.Background(), InstallSpec{
+		NamespaceName: "r-ns",
+		SourceURL:     srcDir,
+		SyncAll:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lf, err = ReadLockfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lf.Namespaces["r-ns"].Excluded) != 0 {
+		t.Fatalf("expected --all to clear exclusions, got %v", lf.Namespaces["r-ns"].Excluded)
 	}
 }

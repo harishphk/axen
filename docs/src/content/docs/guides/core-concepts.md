@@ -17,7 +17,7 @@ A **Source** is a Git repository (`https://`, `git@`) or a local directory that 
 
 ## Namespaces
 
-A **Namespace** is the logical identifier for a source. For example, pulling from `https://github.com/org/go-skills.git` automatically assigns it the namespace `go-skills`.
+A **Namespace** is the logical identifier for a source. For example, pulling from `https://github.com/org/go-skills.git` automatically assigns it the namespace `org__go-skills`.
 
 ## Targets
 

@@ -48,7 +48,7 @@ func TestLockfileManager(t *testing.T) {
 		t.Fatalf("Expected 'test-ns', got %v", lockfile.Namespaces)
 	}
 
-	// 4. Corrupt file creates a backup and refuses to wipe state
+	// 4. Corrupt file saves a single stable backup and refuses to wipe state
 	err = os.WriteFile(resolvers.GetLockfilePath(), []byte("{invalid json}"), 0644)
 	if err != nil {
 		t.Fatal(err)
@@ -56,9 +56,25 @@ func TestLockfileManager(t *testing.T) {
 	if _, err = ReadLockfile(); err == nil || !strings.Contains(err.Error(), "corrupted") {
 		t.Fatalf("Expected corrupted lockfile error, got %v", err)
 	}
-	backups, _ := filepath.Glob(resolvers.GetLockfilePath() + ".corrupt.*.bak")
-	if len(backups) == 0 {
-		t.Fatalf("Expected corrupted lockfile backup to be created")
+	if _, err = ReadLockfile(); err == nil || !strings.Contains(err.Error(), "corrupted") {
+		t.Fatalf("Expected corrupted lockfile error on second read, got %v", err)
+	}
+	backups, _ := filepath.Glob(resolvers.GetLockfilePath() + "*.bak")
+	if len(backups) != 1 || backups[0] != resolvers.GetLockfilePath()+".corrupt.bak" {
+		t.Fatalf("Expected single .corrupt.bak backup, got %v", backups)
+	}
+
+	// 4a. Missing/empty axen_version migrates cleanly as v1
+	err = os.WriteFile(resolvers.GetLockfilePath(), []byte(`{"namespaces":{"legacy":{"source":"https://example.com/repo.git","type":"git","skills":{"installed":{}}}}}`), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyLf, err := ReadLockfile()
+	if err != nil {
+		t.Fatalf("Expected missing axen_version to migrate as v1, got %v", err)
+	}
+	if legacyLf.AxenVersion != "1" {
+		t.Fatalf("Expected axen_version '1', got %q", legacyLf.AxenVersion)
 	}
 
 	// 4b. Newer/unsupported lockfile version refuses to overwrite state
@@ -68,6 +84,26 @@ func TestLockfileManager(t *testing.T) {
 	}
 	if _, err = ReadLockfile(); err == nil || !strings.Contains(err.Error(), "unsupported lockfile version") {
 		t.Fatalf("Expected unsupported version error, got %v", err)
+	}
+
+	// 4c. Invalid namespace entry triggers backup before pruning
+	_ = os.Remove(resolvers.GetLockfilePath() + ".corrupt.bak")
+	err = os.WriteFile(resolvers.GetLockfilePath(), []byte(`{"axen_version":"1","namespaces":{"../bad":{"source":"https://evil.com/r.git","type":"git","skills":{"installed":{}}},"good":{"source":"https://example.com/r.git","type":"git","skills":{"installed":{}}}}}`), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prunedLf, err := ReadLockfile()
+	if err != nil {
+		t.Fatalf("Expected valid entry to still load, got %v", err)
+	}
+	if _, ok := prunedLf.Namespaces["good"]; !ok {
+		t.Fatalf("Expected 'good' namespace to remain")
+	}
+	if _, ok := prunedLf.Namespaces["../bad"]; ok {
+		t.Fatalf("Expected invalid '../bad' namespace to be dropped")
+	}
+	if _, err := os.Stat(resolvers.GetLockfilePath() + ".corrupt.bak"); err != nil {
+		t.Fatalf("Expected backup to be written before dropping invalid entry: %v", err)
 	}
 
 	lockfile = models.NewLockfile()
